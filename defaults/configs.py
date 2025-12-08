@@ -29,22 +29,6 @@ acceleration = {
     }
 }
 
-
-cross_floor_links= {
-    # Deep foundations to superstructure
-    "GO-F-01": ["FDP-08", "FDP-12", "FDP-17"],
-    
-    # Structural dependencies
-    "GO-S-04": ["GO-S-07"],  # Columns (F+1) depend on Slab (F)
-    "GO-S-05": ["GO-S-07"],  # Plancher prep depends on previous slab
-    "GO-S-07": ["GO-S-04"],  # Slab depends on columns from same level
-    
-    # Quality gates for deep foundations
-    "FDP-05": ["FDP-04"],  # Geotechnical control after cleaning
-    "FDP-08": ["FDP-07"],  # Core testing after concreting
-    "FDP-17": ["FDP-08"],  # Integrity testing after core tests
-}
-
 QUALITY_GATES = {
     "PRE-01": "Site Establishment Approval",
     "TER-01": "Earthworks Approval", 

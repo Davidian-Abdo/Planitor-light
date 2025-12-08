@@ -53,6 +53,8 @@ if __name__ == "__main__":
           "utils/load_defaults.py",
           "utils/template_utils.py",
           "utils/validation.py",
+          "utils/file_utils.py",
+          "utils/config_manager.py",
           "monitoring_pages/progress_monitoring.py",
           "monitoring_pages/performance_dashboard.py",
 

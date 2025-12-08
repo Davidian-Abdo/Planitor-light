@@ -5,9 +5,13 @@ import pandas as pd
 import bisect
 import math
 from defaults.domain_models import (WorkerResource, EquipmentResource )
-from defaults.configs import acceleration
+from services.project_manager import ProjectManager
 
 logger = logging.getLogger(__name__)
+
+project_config = ProjectManager.get_active_project_config()
+acceleration = project_config.get('acceleration')
+
 class ResourceAllocationList:
     def __init__(self):
         self.intervals = []  # sorted list of (start, end)

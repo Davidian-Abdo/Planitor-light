@@ -7,6 +7,8 @@ from typing import Dict, List, Optional
 from utils.load_defaults import load_default_tasks
 from services.session_state_manager import SessionStateManager
 import logging
+from planning_engine.task_generator import dataframe_to_basetasks 
+from planning_engine.task_generator import TaskGenerator
 
 logger = logging.getLogger(__name__)
 
@@ -36,136 +38,141 @@ class TemplateExporter:
     @staticmethod
     def export_quantity_template() -> bytes:
         """
-        Export quantity template based on current project configuration.
-        Generates tasks repeated per zone per floor following task_generator logic.
+         Export quantity template based on current project configuration.
+        Generates tasks repeated per zone per floor using TaskGenerator logic.
         """
         # Get active project
         if not SessionStateManager.has_active_project():
             logger.error("No active project for quantity template")
             return b""
-        
+    
         project = SessionStateManager.get_active_project()
         if not project:
             logger.error("Project data not found")
             return b""
-        
+    
         # Get zone configuration
         zone_floors = project.get('zone_floors', {})
         if not zone_floors:
             logger.error("No zones configured")
             return b""
-        
+    
         # Get tasks source (uploaded or default)
         uploaded_tasks = SessionStateManager.get('uploaded_tasks')
         if uploaded_tasks is not None and not uploaded_tasks.empty:
-            task_source = uploaded_tasks
+            task_source_df = uploaded_tasks
             source_note = "uploaded"
+            logger.info("Using uploaded tasks for quantity template")
         else:
-            task_source = load_default_tasks()
+            task_source_df = load_default_tasks()
             source_note = "default"
-        
+            logger.info("Using default tasks for quantity template")
+    
         # Get zone sequence configuration if exists
         zone_sequence = project.get('zone_sequence', {})
-        
+    
         logger.info(f"Generating quantity template from {source_note} tasks for {len(zone_floors)} zones")
+    
+        try:
+            # Convert tasks DataFrame to BaseTask dictionary
+            base_tasks = dataframe_to_basetasks(task_source_df)
         
-        # Generate quantity template using same logic as task_generator
-        quantity_rows = []
+            if not base_tasks:
+                logger.error("Failed to convert tasks to BaseTask objects")
+                return b""
         
-        for _, task_row in task_source.iterrows():
-            try:
-                task_id = str(task_row['id'])
-                task_name = str(task_row['name'])
-                discipline = str(task_row['discipline'])
-                
-                # Get repeat_on_floor flag
-                repeat_on_floor = bool(task_row.get('repeat_on_floor', True))
-                
-                # Determine allowed zones for this discipline
-                if discipline in zone_sequence:
-                    # Use zone sequence configuration
-                    allowed_zones = []
-                    for group in zone_sequence[discipline]:
-                        allowed_zones.extend(group)
-                else:
-                    # Default: all zones
-                    allowed_zones = list(zone_floors.keys())
-                
-                # Generate rows for each zone and floor
-                for zone in allowed_zones:
-                    if zone not in zone_floors:
-                        continue
-                    
-                    max_floors = zone_floors[zone]
-                    
-                    if repeat_on_floor:
-                        # Generate for each floor
-                        for floor in range(0, max_floors + 1):
-                            quantity_rows.append({
-                                'TaskID': task_id,
-                                'TaskName': task_name,
-                                'Discipline': discipline,
-                                'Zone': zone,
-                                'Floor': floor,
-                                'Quantity': ''  # Empty for user to fill
-                            })
-                    else:
-                        # Only ground floor (0)
-                        quantity_rows.append({
-                            'TaskID': task_id,
-                            'TaskName': task_name,
-                            'Discipline': discipline,
-                            'Zone': zone,
-                            'Floor': 0,
-                            'Quantity': ''
-                        })
-                        
-            except Exception as e:
-                logger.warning(f"Skipping task {task_row.get('id')}: {e}")
-                continue
+            logger.info(f"Converted {len(base_tasks)} tasks to BaseTask objects")
         
-        # Create DataFrame
-        quantity_df = pd.DataFrame(quantity_rows)
+            # Log some sample tasks to check repeat_on_floor attribute
+            for task_id, task in list(base_tasks.items())[:5]:
+                logger.debug(f"Task {task_id}: repeat_on_floor={getattr(task, 'repeat_on_floor', True)}")
         
-        # Sort for better usability
-        quantity_df = quantity_df.sort_values(['Discipline', 'Zone', 'Floor', 'TaskID'])
+            # Generate task combinations per zone per floor
+            quantity_combinations = TaskGenerator.generate_task_combinations(
+            base_tasks,
+            zone_floors,
+            zone_sequence,
+            include_all_combinations=True  # Important: include all combinations for template
+            )
         
-        # Create Excel file
-        output = io.BytesIO()
-        with pd.ExcelWriter(output, engine='openpyxl') as writer:
-            quantity_df.to_excel(writer, sheet_name='Quantity_Template', index=False)
+            logger.info(f"Generated {len(quantity_combinations)} task combinations")
+        
+            if not quantity_combinations:
+                logger.error("Failed to generate task combinations")
+                return b""
+        
+            # Convert combinations to DataFrame format for quantity template
+            rows = []
+            for combo in quantity_combinations:
+                base_task = combo['base_task']
+                rows.append({
+                'TaskID': base_task.id,
+                'TaskName': base_task.name,
+                'Discipline': base_task.discipline,
+                'Zone': combo['zone'],
+                'Floor': combo['floor'],
+                'Quantity': '',  # Empty for user to fill
+                'Notes': ''  # Optional notes column
+                })
+        
+            quantity_df = pd.DataFrame(rows)
+        
+            # Sort for better usability
+            quantity_df = quantity_df.sort_values(['Discipline', 'Zone', 'Floor', 'TaskID'])
+        
+            logger.info(f"Created DataFrame with {len(quantity_df)} rows")
+        
+            # Show sample statistics
+            sample_stats = {
+            'total_rows': len(quantity_df),
+            'unique_tasks': quantity_df['TaskID'].nunique(),
+            'zones': quantity_df['Zone'].nunique(),
+            'max_floor': quantity_df['Floor'].max(),
+            'disciplines': quantity_df['Discipline'].nunique()
+            }
+            logger.info(f"Quantity template statistics: {sample_stats}")
+        
+            # Log first few rows for debugging
+            if len(quantity_df) < 30:
+                logger.info(f"All rows: {quantity_df.to_dict('records')}")
+        
+            # Create Excel file
+            output = io.BytesIO()
+            with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                # Write quantity template sheet
+                quantity_df.to_excel(writer, sheet_name='Quantity_Template', index=False)
             
-            # Add instructions sheet
-            instructions = pd.DataFrame({
-                'Column': ['TaskID', 'TaskName', 'Discipline', 'Zone', 'Floor', 'Quantity'],
+                # Add instructions sheet
+                instructions = pd.DataFrame({
+                'Column': ['TaskID', 'TaskName', 'Discipline', 'Zone', 'Floor', 'Quantity', 'Notes'],
                 'Description': [
                     'Task identifier (from tasks template)',
                     'Task name (for reference)',
                     'Discipline category',
                     'Zone name (must match project setup)',
                     'Floor number (0 for ground floor)',
-                    'Quantity to complete (fill this column only)'
-                ],
-                'Example': [
-                    'PRE-01',
-                    'Validation Plan Implantation EXE',
-                    'Préliminaires',
-                    'ZoneA',
-                    '0',
-                    '1.0'
-                ]
-            })
-            instructions.to_excel(writer, sheet_name='Instructions', index=False)
+                    'Quantity to complete (fill this column only)',
+                    'Optional notes'
+                    ],
+                'Required': ['Yes', 'No', 'No', 'Yes', 'Yes', 'Yes', 'No'],
+                'Example': ['PRE-01', 'Validation Plan', 'Préliminaires', 'ZoneA', '0', '150.5', 'Special handling']
+                })
+                instructions.to_excel(writer, sheet_name='Instructions', index=False)
             
-            # Format worksheets
-            for sheet_name in writer.sheets:
-                worksheet = writer.sheets[sheet_name]
-                for i, col in enumerate(worksheet.iter_cols(min_row=1, max_row=1, min_col=1, max_col=worksheet.max_column)):
-                    column_width = max(len(str(cell.value)) for cell in col)
-                    worksheet.column_dimensions[chr(65 + i)].width = min(column_width + 2, 30)
+                # Format worksheets
+                for sheet_name in writer.sheets:
+                    worksheet = writer.sheets[sheet_name]
+                    for i, col in enumerate(worksheet.iter_cols(min_row=1, max_row=1, min_col=1, max_col=worksheet.max_column)):
+                        column_width = max(len(str(cell.value)) for cell in col)
+                        worksheet.column_dimensions[chr(65 + i)].width = min(column_width + 2, 30)
         
-        logger.info(f"Generated quantity template with {len(quantity_df)} rows")
-        return output.getvalue()
+            logger.info(f"✅ Generated quantity template with {len(quantity_df)} rows from {len(base_tasks)} base tasks")
+        
+            return output.getvalue()
+        
+        except Exception as e:
+            logger.error(f"❌ Error generating quantity template: {e}", exc_info=True)
+            return b""
     
     @staticmethod
     def export_workers_template() -> bytes:

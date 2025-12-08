@@ -1,10 +1,10 @@
-from collections import deque
-from typing import List, Dict, Tuple, Optional, Set
+
+from typing import List, Dict, Optional
 import logging
 import math
 import pandas as pd
-from defaults.domain_models import Task, WorkerResource, EquipmentResource, DurationMethod
-from defaults.configs import acceleration ,SHIFT_CONFIG
+from defaults.domain_models import Task, WorkerResource, EquipmentResource, DurationMethod, TaskType
+from services.project_manager import ProjectManager
 import logging
 
 logger = logging.getLogger(__name__)
@@ -13,15 +13,25 @@ class DurationCalculator:
     """
     Calculate task durations based on resources, quantities, and productivity rates.
     Supports three duration methods: FIXED, RESOURCE_BASED, QUANTITY_BASED
+    Uses project configuration instead of static imports
     """
     
     def __init__(self, workers: Dict[str, WorkerResource], 
                  equipment: Dict[str, EquipmentResource], 
-                 quantity_matrix: Dict):
+                 quantity_matrix: Dict,
+                 acceleration_factors: Optional[Dict] = None,
+                 shift_factor: float = 1,
+                 project_config: Optional[Dict] = None):
+        
         self.workers = workers
         self.equipment = equipment
         self.quantity_matrix = quantity_matrix
-        self.acceleration = acceleration
+        self.acceleration_factors = acceleration_factors or {}
+        self.shift_factor = shift_factor or 1
+        self.project_config = project_config or {}
+        
+        # Default acceleration factor if not provided
+        self.default_acceleration = 1.0
 
     def _get_quantity(self, task: Task) -> float:
         """
@@ -95,6 +105,10 @@ class DurationCalculator:
         if isinstance(first_key, (tuple, list)):
             return first_key[0] if first_key else None
         return first_key
+
+    def _normalize_task_type(self, task: Task) -> TaskType:
+        """Normalize task type using ProjectManager"""
+        return ProjectManager.normalize_task_type(task.task_type)
 
     def _calculate_worker_duration(self, task: Task, crews: int, qty: float) -> float:
         """Calculate duration for worker-only tasks."""
@@ -178,6 +192,7 @@ class DurationCalculator:
                           allocated_equipments: dict = None) -> int:
         """
         Calculate workdays using actual allocated resources and duration method.
+        Uses project configuration for acceleration and shift factors.
         
         Args:
             task: Task to calculate duration for
@@ -188,7 +203,7 @@ class DurationCalculator:
             int: Duration in workdays (rounded up)
         """
         # Get task's duration method
-        duration_method = getattr(task, "duration_method", DurationMethod.FIXED)
+        duration_method = ProjectManager.normalize_duration_method(task.duration_method)
         
         # Convert DurationMethod enum to string if needed
         if hasattr(duration_method, 'value'):
@@ -200,8 +215,11 @@ class DurationCalculator:
         
         # Handle FIXED duration method
         if duration_method_str == "FIXED":
-            logger.debug(f"Task {task.id}: Using fixed duration = {task.base_duration} days")
-            return int(math.ceil(task.base_duration))
+            # Apply acceleration factor from project config
+            acceleration = self.acceleration_factors.get(task.discipline, self.default_acceleration)
+            duration = task.base_duration / acceleration
+            logger.debug(f"Task {task.id}: Using fixed duration = {task.base_duration} days, accelerated to {duration}")
+            return max(1, int(math.ceil(duration)))
         
         # Get quantity for quantity-based or resource-based calculations
         qty = self._get_quantity(task)
@@ -210,27 +228,42 @@ class DurationCalculator:
         if duration_method_str == "QUANTITY_BASED":
             unit_duration = getattr(task, "unit_duration", 1)
             duration = unit_duration * qty
+            
+            # Apply acceleration factor
+            acceleration = self.acceleration_factors.get(task.discipline, self.default_acceleration)
+            duration = duration / acceleration
+            
             logger.debug(f"Task {task.id}: Quantity-based duration = {unit_duration} * {qty} = {duration} days")
-            return int(math.ceil(duration))
+            return max(1, int(math.ceil(duration)))
         
         # Handle RESOURCE_BASED duration method
         if duration_method_str == "RESOURCE_BASED":
             crews = allocated_crews if allocated_crews is not None else max(1, task.min_crews_needed)
             eq_alloc = allocated_equipments if allocated_equipments is not None else (task.min_equipment_needed or {})
 
+            # Normalize task type
+            task_type = self._normalize_task_type(task)
+            
             # Calculate base duration based on task type
-            if task.task_type == "worker":
+            if task_type == TaskType.WORKER:
                 duration = self._calculate_worker_duration(task, crews, qty)
-            elif task.task_type == "equipment":
+            elif task_type == TaskType.EQUIPMENT:
                 duration = self._calculate_equipment_duration(task, eq_alloc, qty)
-            elif task.task_type == "hybrid":
+            elif task_type == TaskType.HYBRID:
                 duration = self._calculate_hybrid_duration(task, crews, eq_alloc, qty)
-            else:
-                raise ValueError(f"Unknown task_type: {task.task_type}")
+            elif task_type == TaskType.SUPERVISION:
+                # Supervision tasks are fixed duration
+                duration = task.base_duration
+            else: 
+                raise ValueError(f"Unknown task_type: {task_type}")
 
-            # Apply shift factors and optimization
-            shift_factor = SHIFT_CONFIG.get(task.discipline, SHIFT_CONFIG.get("default", 1.0))
+            # Apply shift factors from project config
+            shift_factor = self.shift_factor
             duration = duration / shift_factor
+            
+            # Apply acceleration factor from project config
+            acceleration = self.acceleration_factors.get(task.discipline, self.default_acceleration)
+            duration = duration / acceleration
             
             # Apply floor acceleration (experience factor)
             if task.floor > 1:
@@ -252,4 +285,4 @@ class DurationCalculator:
         
         # Fallback for unknown duration method
         logger.warning(f"Unknown duration method '{duration_method_str}' for task {task.id}. Using fixed duration.")
-        return int(math.ceil(task.base_duration))
+        return max(1, int(math.ceil(task.base_duration)))

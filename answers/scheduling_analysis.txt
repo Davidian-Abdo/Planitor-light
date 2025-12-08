@@ -1,0 +1,517 @@
+Below is a concrete, prioritized checklist of fixes and refactors, based on the full project context. I’ll group them by theme and be explicit about what to change and where.
+
+---
+
+## 1. Session State & Project Configuration – Make It Truly Single-Source
+
+### 1.1. Stop mixing `SessionStateManager` and raw `st.session_state`
+**Problem:** Some code uses `SessionStateManager`, some uses `st.session_state` directly (especially in monitoring pages and zone_sequence_tab). This breaks the “single source of truth” idea and makes bugs likely.
+
+**Fixes:**
+1. In `monitoring_pages/progress_monitoring.py`:
+   - Replace:
+     ```python
+     st.session_state.actual_progress = actual_progress_df
+     ...
+     if "generated_schedule" not in st.session_state or st.session_state.generated_schedule is None:
+     ```
+   - With:
+     ```python
+     from services.session_state_manager import SessionStateManager
+
+     SessionStateManager.set("actual_progress", actual_progress_df)
+     ...
+     schedule_df = SessionStateManager.get("schedule_dataframe")
+     if schedule_df is None:
+         st.error("No schedule is generated yet. Please generate the schedule first.")
+         return
+     ```
+   - And use `schedule_dataframe` instead of `generated_schedule` (see section 4).
+
+2. In `monitoring_pages/performance_dashboard.py`:
+   - Replace:
+     ```python
+     schedule = st.session_state.get("generated_schedule", None)
+     actual = st.session_state.get("actual_progress", None)
+     ```
+   - With:
+     ```python
+     from services.session_state_manager import SessionStateManager
+     schedule = SessionStateManager.get("schedule_dataframe")
+     actual = SessionStateManager.get("actual_progress")
+     ```
+
+3. In `scheduling_pages/zone_sequence_tab.py`:
+   - You already use `SessionStateManager` for project, but you also use `st.session_state` for `zone_groups_key`. That’s fine for UI-only state, but:
+     - Ensure you never store project data there; only temporary UI state.
+     - Add a short comment:
+       ```python
+       # UI-only state: zone group editor for current project
+       ```
+
+4. In `app.py._display_debug_info`:
+   - When dumping raw session state, you’re iterating `st.session_state`. That’s OK for debug, but:
+     - Add a note in code comment that this is debug-only and not part of the “official” API.
+
+---
+
+### 1.2. Fix inconsistent project configuration keys
+
+**Problems:**
+- `ProjectManager.DEFAULT_PROJECT_STRUCTURE['planning_parameters']` uses key `acceleration_factors`.
+- `project_setup.render_planning_parameters_tab` saves under `'acceleratio_factor'` (typo).
+- `ProjectManager.get_active_project_config()` expects `'acceleration_factors'`.
+- `planning_engine/resources.py` imports `acceleration` from `ProjectManager.get_active_project_config()` at module import time, but that config may not be initialized yet.
+
+**Fixes:**
+
+1. In `scheduling_pages/project_setup.py` → `render_planning_parameters_tab`:
+   - Change:
+     ```python
+     new_planning_params = {
+         'acceleratio_factor': acceleration_factors,
+         ...
+     }
+     ```
+   - To:
+     ```python
+     new_planning_params = {
+         'acceleration_factors': acceleration_factors,
+         ...
+     }
+     ```
+
+2. In `ProjectManager.get_active_project_config` (services/project_manager.py):
+   - It currently returns:
+     ```python
+     'acceleration': project.get('planning_parameters', {}).get('acceleration_factors', {}),
+     ```
+   - That’s fine, but make sure all code uses this `acceleration` key, not `acceleration_factors` directly.
+
+3. In `planning_engine/resources.py`:
+   - Currently:
+     ```python
+     project_config = ProjectManager.get_active_project_config()
+     acceleration = project_config.get('acceleration')
+     ```
+     This is evaluated at import time and never updated.
+   - Replace this global with a parameter:
+     - Remove the global `project_config` and `acceleration` at module level.
+     - Change `AdvancedResourceManager.__init__` to accept `acceleration_config`:
+       ```python
+       class AdvancedResourceManager:
+           def __init__(self, workers: Dict[str, WorkerResource], acceleration_config: Dict):
+               self.workers = workers
+               self.allocations = defaultdict(list)
+               self.acceleration = acceleration_config or {}
+       ```
+     - Replace all `acceleration` references inside `AdvancedResourceManager` with `self.acceleration`.
+   - Similarly in `EquipmentResourceManager`, pass `acceleration_config` and use `self.acceleration`.
+
+4. In `planning_engine/scheduler.py`:
+   - When constructing resource managers:
+     ```python
+     project_config = ProjectManager.get_active_project_config()
+     acceleration_config = project_config.get('acceleration', {})
+     self.worker_manager = AdvancedResourceManager(workers, acceleration_config)
+     self.equipment_manager = EquipmentResourceManager(equipment, acceleration_config)
+     ```
+   - Remove any reliance on module-level `acceleration` in `resources.py`.
+
+---
+
+### 1.3. Align calendar & shift config usage
+
+**Problems:**
+- `ProjectManager.DEFAULT_PROJECT_STRUCTURE['advanced_settings']['shift_multipliers']` uses keys `'Day only'`, `'Day & Night'`, `'Three Shifts'`.
+- `project_setup.render_advanced_settings_tab` uses `'day'`, `'night'`, `'overtime'` keys.
+- `generate_schedule.run_schedule` does:
+  ```python
+  shift_type = project_config.get('shift_type')
+  shift_factor = project_config.get('shift_multipliers').get(shift_type)
+  ```
+  but `get_active_project_config` returns `'shift_multipliers'` from `advanced_settings`, which may not match.
+
+**Fixes:**
+
+1. Normalize `advanced_settings` structure:
+   - In `ProjectManager.DEFAULT_PROJECT_STRUCTURE`:
+     ```python
+     'advanced_settings': {
+         'shift_type': 'Day Only',
+         'shift_multipliers': {
+             'Day Only': 1.0,
+             'Day & Night': 1.8,
+             'Three Shifts': 2.65
+         },
+         ...
+     }
+     ```
+   - Fix the typo `'Day only'` → `'Day Only'`.
+
+2. In `project_setup.render_advanced_settings_tab`:
+   - Use the same keys:
+     ```python
+     shift_multipliers = advanced_settings.get('shift_multipliers', {})
+     day_shift_mult = st.number_input(..., value=float(shift_multipliers.get('Day Only', 1.0)), ...)
+     night_shift_mult = st.number_input(..., value=float(shift_multipliers.get('Day & Night', 0.8)), ...)
+     overtime_mult = st.number_input(..., value=float(shift_multipliers.get('Three Shifts', 1.5)), ...)
+     ```
+   - On save:
+     ```python
+     'shift_multipliers': {
+         'Day Only': day_shift_mult,
+         'Day & Night': night_shift_mult,
+         'Three Shifts': overtime_mult
+     },
+     ```
+
+3. In `generate_schedule.run_schedule`:
+   - After `project_config = ProjectManager.get_active_project_config()`:
+     ```python
+     shift_type = project_config.get('shift_type', 'Day Only')
+     shift_multipliers = project_config.get('shift_multipliers', {})
+     shift_factor = shift_multipliers.get(shift_type, 1.0)
+     ```
+   - Pass `shift_factor` into `DurationCalculator` as you already do.
+
+4. Calendar config:
+   - `project_setup.render_calendar_settings_tab` saves under `'calendar_settings'`.
+   - `ProjectManager.get_active_project_config` returns `'calendar': project.get('calendar_settings', {})`.
+   - `generate_schedule.run_schedule` uses:
+     ```python
+     calendar_config = project_config.get('calendar', {})
+     ```
+   - This is consistent; just ensure `calendar_settings` is always present via `_ensure_project_structure` (already done).
+
+---
+
+## 2. Planning Engine & Algorithms – Consistency and Bugs
+
+### 2.1. Fix `DurationMethod` usage and type consistency
+
+**Problems:**
+- `defaults/domain_models.Task.duration_method` is typed as `str`, but you often treat it as `DurationMethod` enum.
+- `TaskGenerator._create_basetask_from_row` uses `ProjectManager.normalize_duration_method` to convert strings to enum for `BaseTask`.
+- `Task` objects created in `TaskGenerator._create_tasks_from_combinations` pass `duration_method=base_task.duration_method` (enum) into `Task` which expects `str`.
+
+**Fixes:**
+
+1. In `defaults/domain_models.py`:
+   - Change `Task.duration_method` type to `DurationMethod`:
+     ```python
+     duration_method: DurationMethod
+     ```
+   - Update any code that constructs `Task` to pass a `DurationMethod` (already true in `TaskGenerator`).
+
+2. In `TaskGenerator._create_tasks_from_combinations`:
+   - Ensure `duration_method` is always `DurationMethod`:
+     ```python
+     duration_method = base_task.duration_method  # already enum
+     ...
+     t = Task(
+         ...,
+         duration_method=duration_method,
+         ...
+     )
+     ```
+
+3. In `DurationCalculator.calculate_duration` and `AdvancedScheduler._get_task_duration`:
+   - You already normalize via `ProjectManager.normalize_duration_method` or check `.value`. After the above change, this will be consistent.
+
+---
+
+### 2.2. Fix `BasicReporter.export_all` Gantt call
+
+**Problem:**
+- In `BasicReporter.export_all`:
+  ```python
+  gantt_html_path = os.path.join(folder, "interactive_gantt.html")
+  generate_interactive_gantt(self.schedule, gantt_html_path)
+  ```
+  But `generate_interactive_gantt` expects a DataFrame with columns `TaskID`, `Discipline`, `Start`, `End`. You’re passing a dict.
+
+**Fix:**
+- Replace that call with:
+  ```python
+  gantt_html_path = os.path.join(folder, "interactive_gantt.html")
+  generate_interactive_gantt(self.schedule_df, gantt_html_path)
+  ```
+- Remove the duplicate Gantt generation in `generate_schedule.generate_schedule` if you want a single responsibility (see section 4).
+
+---
+
+### 2.3. Use `excel_utils` parsers instead of ad-hoc conversions
+
+**Problem:**
+- In `scheduling_pages/generate_schedule.py`, you manually convert workers/equipment DataFrames to `WorkerResource`/`EquipmentResource`, ignoring the richer parsing logic in `utils/excel_utils.py`.
+
+**Fixes:**
+
+1. At top of `generate_schedule.py`:
+   ```python
+   from utils.excel_utils import parse_worker_excel, parse_equipment_excel, parse_quantity_excel
+   ```
+
+2. In `ScheduleGenerator.generate_schedule` Step 3:
+   - Replace manual quantity parsing with:
+     ```python
+     quantity_df = SessionStateManager.get('uploaded_quantity')
+     if quantity_df is None or quantity_df.empty:
+         st.error("❌ No quantity data available")
+         return False
+
+     quantity_matrix = parse_quantity_excel(quantity_df)
+     if not quantity_matrix:
+         st.error("❌ Failed to parse quantity matrix. Check file format.")
+         return False
+     ```
+
+3. Replace manual workers/equipment dict creation with:
+   ```python
+   workers_df = SessionStateManager.get('uploaded_workers')
+   if workers_df is None or workers_df.empty:
+       st.error("❌ No workers data available")
+       return False
+   workers_dict = parse_worker_excel(workers_df)
+
+   equipment_df = SessionStateManager.get('uploaded_equipment')
+   if equipment_df is None or equipment_df.empty:
+       st.error("❌ No equipment data available")
+       return False
+   equipment_dict = parse_equipment_excel(equipment_df)
+   ```
+
+4. Remove the inline `WorkerResource`/`EquipmentResource` imports and manual loops.
+
+---
+
+## 3. Template Manager & Zone Sequence – Reduce Duplication
+
+### 3.1. Use `TaskGenerator.generate_task_combinations` everywhere for quantity templates
+
+**Problem:**
+- `utils/template_utils.TemplateExporter.export_quantity_template` reimplements logic that already exists in `TaskGenerator.generate_task_combinations`.
+- `scheduling_pages/template_manager.render_quantity_template_section` correctly uses `TaskGenerator.generate_task_combinations`.
+
+**Fix:**
+
+1. In `TemplateExporter.export_quantity_template`:
+   - Replace the manual loops with a call to `TaskGenerator.generate_task_combinations`:
+     ```python
+     from planning_engine.task_generator import TaskGenerator, dataframe_to_basetasks
+
+     # Determine task_source (uploaded or default) as you already do
+     base_tasks = dataframe_to_basetasks(task_source)
+     quantity_combinations = TaskGenerator.generate_task_combinations(
+         base_tasks,
+         zone_floors,
+         zone_sequence,
+         include_all_combinations=True
+     )
+
+     rows = []
+     for combo in quantity_combinations:
+         base_task = combo['base_task']
+         rows.append({
+             'TaskID': base_task.id,
+             'TaskName': base_task.name,
+             'Discipline': base_task.discipline,
+             'Zone': combo['zone'],
+             'Floor': combo['floor'],
+             'Quantity': ''
+         })
+     quantity_df = pd.DataFrame(rows).sort_values(['Discipline', 'Zone', 'Floor', 'TaskID'])
+     ```
+   - Then keep the Excel-writing logic.
+
+2. This ensures the same core logic is used in both Template Manager and export utility.
+
+---
+
+### 3.2. Unify discipline discovery
+
+**Problem:**
+- `zone_sequence_tab.get_all_disciplines` reads from `uploaded_tasks` or falls back to a hard-coded list.
+- `utils/load_defaults.get_available_disciplines_from_tasks` already provides a generic way to get disciplines from a DataFrame.
+
+**Fix:**
+
+1. In `zone_sequence_tab.py`:
+   - Replace `get_all_disciplines` with:
+     ```python
+     from utils.load_defaults import get_available_disciplines_from_tasks, load_default_tasks
+
+     def get_all_disciplines() -> List[str]:
+         uploaded_tasks = SessionStateManager.get('uploaded_tasks')
+         if uploaded_tasks is not None and not uploaded_tasks.empty:
+             return get_available_disciplines_from_tasks(uploaded_tasks)
+         else:
+             default_tasks = load_default_tasks()
+             return get_available_disciplines_from_tasks(default_tasks)
+     ```
+
+2. Remove the hard-coded list `["Préliminaires", "Terrassement", "FondationsProfondes", "GrosŒuvre", "SecondŒuvre"]`.
+
+---
+
+## 4. Schedule Output – Only 3 Excel Files + Gantt
+
+You requested: “for the output of generate_schedule we need only the interactive ganttchart and three excel files: the scheduling file and the worker/equipment utilization two files.”
+
+Currently:
+- `BasicReporter.export_all` exports:
+  - `construction_schedule_optimized.xlsx`
+  - `timephased_worker_usage.xlsx`
+  - `timephased_equipment_usage.xlsx`
+  - `critical_path_cpm.xlsx`
+  - `weekly_task_progress.xlsx`
+  - `weekly_discipline_progress.xlsx`
+  - Gantt HTML (after fix).
+
+**Fixes:**
+
+1. In `reporting.BasicReporter.export_all`:
+   - Change to only export the 3 Excel files + Gantt:
+     ```python
+     def export_all(self, folder=None):
+         if folder is None:
+             folder = tempfile.mkdtemp(prefix="schedule_output_")
+         os.makedirs(folder, exist_ok=True)
+
+         # 1) Schedule
+         self.export_schedule(os.path.join(folder, "construction_schedule_optimized.xlsx"))
+
+         # 2) Resource utilization
+         self.export_resource_utilization(folder)
+
+         # 3) Gantt
+         gantt_html_path = os.path.join(folder, "interactive_gantt.html")
+         generate_interactive_gantt(self.schedule_df, gantt_html_path)
+
+         return folder
+     ```
+   - Remove calls to `export_cpm`, `export_weekly_task_progress`, `export_weekly_discipline_progress`.
+
+2. In `scheduling_pages/generate_schedule.ScheduleGenerator.generate_schedule`:
+   - You already call `reporter.export_all()` and then separately call `generate_interactive_gantt(schedule_df, gantt_html)`.
+   - After fixing `export_all`, remove the extra Gantt generation:
+     ```python
+     # Remove this block:
+     if output_folder and os.path.exists(output_folder):
+         gantt_html = os.path.join(output_folder, "interactive_gantt.html")
+         try:
+             generate_interactive_gantt(schedule_df, gantt_html)
+         except Exception as e:
+             logger.warning(f"Gantt generation failed: {e}")
+     ```
+
+3. In `ScheduleGenerator.render_results_section`:
+   - It already lists all files in `output_folder` and exposes them via `st.download_button`. With the above change, only the 3 Excel files + HTML will appear.
+
+---
+
+## 5. Redundancy & Overengineering – Simplify Where Possible
+
+### 5.1. Remove unused / conflicting monitoring pages
+
+**Problems:**
+- `monitoring_pages/progress_monitoring.py` defines `progress_monitoring_page()`, but `app.py` imports `from monitoring_pages.progress_monitoring import show`.
+- Same for `performance_dashboard.py` vs `show()`.
+
+**Fix:**
+
+1. In `monitoring_pages/progress_monitoring.py`:
+   - Rename `progress_monitoring_page` to `show`, or add:
+     ```python
+     def show():
+         progress_monitoring_page()
+     ```
+   - And ensure it uses `SessionStateManager` as per section 1.
+
+2. In `monitoring_pages/performance_dashboard.py`:
+   - Similarly, add:
+     ```python
+     def show():
+         performance_dashboard_page()
+     ```
+
+3. Verify `app.py` routing works:
+   - `_load_progress_monitoring` and `_load_performance_dashboard` import `show()` correctly.
+
+---
+
+### 5.2. Clean up duplicate template upload logic
+
+**Problem:**
+- `components/data_tables/*_table.py` have their own upload logic (quick upload) that partially duplicates `TemplateManager` logic.
+
+**Recommended (medium priority) refactor:**
+- Decide on a single upload entry point:
+  - Either:
+    - Keep all uploads in `scheduling_pages/template_manager.py` and make the data tables purely “viewers” of `SessionStateManager` data.
+  - Or:
+    - Extract a shared upload helper that both Template Manager and tables call.
+
+**Concrete minimal fix:**
+- In `tasks_table.py`, `workers_table.py`, `equipments_table.py`:
+  - Keep the “quick upload” but ensure they use `FileHandler.read_uploaded_file` and `TemplateValidator` just like Template Manager, to avoid divergence.
+  - Or add a comment that these are “fallback quick uploads” and not the primary path.
+
+---
+
+## 6. Minor but Important Bug Fixes & Cleanups
+
+### 6.1. Typo & naming consistency
+
+1. `scheduling_pages/project_setup.py`:
+   - `from defaults.tasks import disciplines` – OK.
+   - But in `render_planning_parameters_tab`, you save `'acceleratio_factor'` (fixed above).
+2. `components/navigation/ptoject_selector.py` and `sidebare.py` in tree listing are typos; actual files are `project_selector.py` and `sidebar.py`. Ensure the directory listing / repo is consistent.
+
+### 6.2. `ProjectValidator.validate_project_config` return type
+
+- It returns `(bool, List[str])`, but `project_setup.render_basic_info_tab` treats `message` as a string:
+  ```python
+  is_valid, message = ProjectValidator.validate_project_config(basic_info)
+  if not is_valid:
+      st.error(message)
+  ```
+- Fix:
+  ```python
+  is_valid, errors = ProjectValidator.validate_project_config(basic_info)
+  if not is_valid:
+      for msg in errors:
+          st.error(msg)
+      return
+  ```
+
+### 6.3. `SessionStateManager.validate_project_readiness` vs new config
+
+- It checks for uploaded templates in session, but doesn’t consider that Template Manager may be using defaults for preview only.
+- That’s acceptable for now (you require uploads for scheduling), but add a docstring note:
+  ```python
+  """Validate if project is ready for scheduling (requires all 4 uploaded templates)."""
+  ```
+
+---
+
+## 7. Architectural Suggestions (Non-breaking, Medium Priority)
+
+These are not mandatory for correctness but will improve maintainability:
+
+1. **Introduce a small “ConfigService”** that:
+   - Wraps `ProjectManager.get_active_project_config()`.
+   - Provides typed accessors: `get_calendar()`, `get_acceleration()`, `get_shift_factor()`.
+   - Used by `scheduler`, `duration`, `resources` instead of each reading raw dicts.
+
+2. **Separate “demo” vs “production” features**:
+   - Weekly progress, discipline progress, CPM export are powerful but not required for the current deliverable.
+   - Keep them in `reporting.py` but not called from `export_all` (as we already changed).
+
+3. **Centralize constants**:
+   - Discipline lists, default workweek, etc., are scattered. Move them to a `defaults/constants.py` or reuse `defaults/tasks.disciplines` everywhere.
+
+---
+
+If you want, next step I can draft the exact patched versions of the most critical files (`project_setup.py`, `project_manager.py`, `generate_schedule.py`, `reporting.py`, `resources.py`) so you can drop them in with minimal manual editing.

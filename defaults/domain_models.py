@@ -45,7 +45,7 @@ class BaseTask:
     discipline: str
     sub_discipline: str
     base_duration: int
-    duration_method: DurationMethod = DurationMethod.FIXED  # Default to FIXED
+    duration_method: DurationMethod = DurationMethod.RESOURCE_BASED # Default to FIXED
     unit_duration: int = 1  # Default to 1
     resource_type: str = "worker"
     task_type: TaskType = TaskType.WORKER
