@@ -24,9 +24,10 @@ planitor_prototype/
 │        ├── configs.py     
 │        └── domain_models.py
 │       
-├── planning_engin/              
+├── planning_engine/              
 │     ├── scheduler.py    #core engin of scheduling
-│     ├── duratiion.py   #a model used in scheduler for duration
+│     ├── floor_utils.py    #core engin of scheduling
+│     ├── duration.py   #a model used in scheduler for duration
 │     ├── calendar.py     #a model used in scheduler for calendar
 │     ├── resources.py   #a model used in scheduler resources calculation 
 │     ├── CPM.py         #a model used in scheduler for  critical path method
@@ -48,7 +49,7 @@ planitor_prototype/
 │          ├── template_manager.py    #users displays his uploaded data or displayes defaults data
 │          ├── generate_schedule.py  #user upoads his data (excels) and générâtes schedule            
 │          ├── zone_sequence_tab.py     #users defines a zones sequencing per discipline           
-│          └──project_setup.py    #users configures zones and floors of project          
+│          └── project_setup.py    #users configures zones and floors of project          
 │  
 └──  utils/               
           ├── excel_utils.py

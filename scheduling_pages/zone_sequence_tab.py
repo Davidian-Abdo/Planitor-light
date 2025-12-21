@@ -152,7 +152,7 @@ def render_zone_sequence_editor():
     col1, col2, col3 = st.columns(3)
     
     with col1:
-        if st.button("💾 Save to Selected Disciplines", type="primary", use_container_width=True):
+        if st.button("💾 Save to Selected Disciplines", type="primary", width='stretch'):
             if not disciplines_to_configure:
                 st.warning("Please select at least one discipline")
                 return
@@ -171,11 +171,11 @@ def render_zone_sequence_editor():
             
             # Save to project
             ProjectManager.update_project_field(active_project, 'zone_sequence', updated_zone_sequence)
-            st.success(f"✅ Zone sequence saved to {len(disciplines_to_configure)} discipline(s)!")
+            st.success(f"✅ Zone sequence saved to {len(disciplines_to_configure)} discipline(s)! if you excluded some disciplines in some zones Please regenerate quantity template")
             st.rerun()
     
     with col2:
-        if st.button("🔄 Apply Default to Remaining", use_container_width=True):
+        if st.button("🔄 Apply Default to Remaining", width='stretch'):
             # Apply default parallel sequence to all unconfigured disciplines
             default_groups = [available_zones.copy()]
             updated_zone_sequence = zone_sequence.copy()
@@ -188,7 +188,7 @@ def render_zone_sequence_editor():
             st.rerun()
     
     with col3:
-        if st.button("🗑️ Clear All Configurations", use_container_width=True):
+        if st.button("🗑️ Clear All Configurations", width='stretch'):
             ProjectManager.update_project_field(active_project, 'zone_sequence', {})
             st.session_state[zone_groups_key] = [available_zones.copy()]
             st.success("✅ All zone sequence configurations cleared")

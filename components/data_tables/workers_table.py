@@ -7,8 +7,85 @@ import pandas as pd
 from services.session_state_manager import SessionStateManager
 from utils.load_defaults import load_default_workers
 
-def render_workers_table():
+def render_workers_table(df: pd.DataFrame = None, display_only: bool = False):
     """Render workers table for resource-based duration calculation"""
+    
+    # FIX: Handle display_only mode with filters
+    if display_only:
+        if df is not None and not df.empty:
+            st.subheader("👷 Workers Template Preview")
+            
+            # FIX: Add filters even in display_only mode
+            with st.expander("🔍 Filter Options", expanded=False):
+                col1, col2 = st.columns(2)
+                
+                with col1:
+                    if 'WorkerType' in df.columns:
+                        worker_types = ["All"] + sorted(df['WorkerType'].dropna().unique().tolist())
+                        selected_worker_type = st.selectbox(
+                            "Filter by Worker Type", 
+                            worker_types, 
+                            key="display_workers_type_filter"
+                        )
+                    else:
+                        selected_worker_type = "All"
+                
+                with col2:
+                    if 'HourlyRate' in df.columns:
+                        rate_filter = st.selectbox(
+                            "Filter by Rate Range",
+                            ["All", "Low (€0-50)", "Medium (€50-100)", "High (€100+)"],
+                            key="display_workers_rate_filter"
+                        )
+                    else:
+                        rate_filter = "All"
+            
+            # Apply filters
+            filtered_df = df.copy()
+            if selected_worker_type != "All" and 'WorkerType' in filtered_df.columns:
+                filtered_df = filtered_df[filtered_df['WorkerType'] == selected_worker_type]
+            
+            if rate_filter != "All" and 'HourlyRate' in filtered_df.columns:
+                if rate_filter == "Low (€0-50)":
+                    filtered_df = filtered_df[filtered_df['HourlyRate'] <= 50]
+                elif rate_filter == "Medium (€50-100)":
+                    filtered_df = filtered_df[(filtered_df['HourlyRate'] > 50) & (filtered_df['HourlyRate'] <= 100)]
+                elif rate_filter == "High (€100+)":
+                    filtered_df = filtered_df[filtered_df['HourlyRate'] > 100]
+            
+            # Show statistics
+            col_stat1, col_stat2, col_stat3 = st.columns(3)
+            with col_stat1:
+                st.metric("Worker Types", len(filtered_df))
+            with col_stat2:
+                if 'Count' in filtered_df.columns:
+                    total_workers = filtered_df['Count'].sum()
+                    st.metric("Total Workers", int(total_workers))
+                else:
+                    st.metric("Total Workers", "N/A")
+            with col_stat3:
+                if 'HourlyRate' in filtered_df.columns:
+                    avg_rate = filtered_df['HourlyRate'].mean()
+                    st.metric("Avg Hourly Rate", f"€{avg_rate:.2f}")
+                else:
+                    st.metric("Avg Hourly Rate", "N/A")
+            
+            # Show key columns
+            key_columns = ['WorkerType', 'Count', 'HourlyRate', 'ProductivityRates', 'MaxCrews']
+            display_columns = [col for col in key_columns if col in filtered_df.columns]
+            
+            st.dataframe(
+                filtered_df[display_columns],
+                width='stretch',
+                height=300
+            )
+            
+            return filtered_df
+        else:
+            st.info("No workers data to display")
+            return None
+    
+    # Original interactive mode
     st.subheader("👷 Workers Template")
     
     # Get current state via SessionStateManager
@@ -43,15 +120,8 @@ def render_workers_table():
         
         st.dataframe(
             df[display_columns],
-            use_container_width=True,
-            height=300,
-            column_config={
-                'WorkerType': st.column_config.TextColumn("Worker Type", width="medium"),
-                'Count': st.column_config.NumberColumn("Available", width="small"),
-                'HourlyRate': st.column_config.NumberColumn("Hourly Rate (€)", width="small", format="€%.2f"),
-                'ProductivityRates': st.column_config.TextColumn("Productivity Rates", width="large"),
-                'MaxCrews': st.column_config.TextColumn("Max Crews per Task", width="medium")
-            }
+            width='stretch',
+            height=300
         )
         
         # Show statistics
@@ -60,11 +130,17 @@ def render_workers_table():
             with col_stat1:
                 st.metric("Worker Types", len(df))
             with col_stat2:
-                total_workers = df['Count'].sum()
-                st.metric("Total Workers", int(total_workers))
+                if 'Count' in df.columns:
+                    total_workers = df['Count'].sum()
+                    st.metric("Total Workers", int(total_workers))
+                else:
+                    st.metric("Total Workers", "N/A")
             with col_stat3:
-                avg_rate = df['HourlyRate'].mean()
-                st.metric("Avg Hourly Rate", f"€{avg_rate:.2f}")
+                if 'HourlyRate' in df.columns:
+                    avg_rate = df['HourlyRate'].mean()
+                    st.metric("Avg Hourly Rate", f"€{avg_rate:.2f}")
+                else:
+                    st.metric("Avg Hourly Rate", "N/A")
         
         return df
     
@@ -89,7 +165,7 @@ def render_workers_table():
         
         st.dataframe(
             df[display_columns],
-            use_container_width=True,
+            width='stretch',
             height=300
         )
         
@@ -155,3 +231,4 @@ def render_workers_table():
                 st.error(f"❌ Error reading file: {str(e)}")
         
         return None
+

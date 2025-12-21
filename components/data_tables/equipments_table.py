@@ -43,7 +43,7 @@ def render_equipment_table():
         
         st.dataframe(
             df[display_columns],
-            use_container_width=True,
+            width='stretch',
             height=300,
             column_config={
                 'EquipmentType': st.column_config.TextColumn("Equipment Type", width="medium"),
@@ -89,7 +89,7 @@ def render_equipment_table():
         
         st.dataframe(
             df[display_columns],
-            use_container_width=True,
+            width='stretch',
             height=300
         )
         

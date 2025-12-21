@@ -110,6 +110,44 @@ class FileHandler:
             return None, f"Failed to read file: {str(e)}"
     
     @staticmethod
+    def sanitize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Clean and sanitize DataFrame
+        
+        Args:
+            df: Input DataFrame
+            
+        Returns:
+            Cleaned DataFrame
+        """
+        if df.empty:
+            return df
+        
+        df_clean = df.copy()
+        
+        # Remove completely empty rows
+        df_clean = df_clean.dropna(how='all')
+        
+        # Trim whitespace from string columns
+        for col in df_clean.select_dtypes(include=['object']).columns:
+            df_clean[col] = df_clean[col].astype(str).str.strip()
+        
+        # Replace empty strings with NaN
+        df_clean = df_clean.replace(r'^\s*$', np.nan, regex=True)
+        
+        # Convert numeric columns - FIX: Remove errors='ignore' parameter
+        for col in df_clean.columns:
+            if df_clean[col].dtype == 'object':
+                # Try to convert to numeric
+                try:
+                    df_clean[col] = pd.to_numeric(df_clean[col])
+                except (ValueError, TypeError):
+                    # If conversion fails, leave as is
+                    pass
+        
+        return df_clean
+
+    @staticmethod
     def read_multiple_sheets(file) -> Dict[str, pd.DataFrame]:
         """
         Read all sheets from an Excel file

@@ -1,0 +1,845 @@
+Below I’ll go point‑by‑point, referencing the actual code you shared and proposing concrete changes (with code snippets) plus higher‑level architectural adjustments. 
+I’ll keep things focused but detailed enough that you can implement them directly.
+
+---
+
+## 1. Template Manager – Fix the Three Issues
+
+### 1.1 “Generate Quantity Template” button reruns before user can click download
+
+**Problem** 
+
+In `scheduling_pages/template_manager.py`, inside `render_quantity_template_section`, you do:
+
+```python
+if st.button("📥 Generate Quantity Template", ...):
+    ...
+    excel_data = FileHandler.create_excel_with_validation({...})
+    st.download_button(...)
+    st.success(...)
+```
+
+Streamlit reruns the script on every interaction. When the user clicks the button, the code runs once, shows the download button, but on the next rerun the `if st.button(...)` is `False` again, so the download button disappears. The user often never sees it.
+
+**Fix**
+
+Persist the generated Excel bytes in session state and show the download button whenever that state exists, not only inside the `if st.button` block.
+
+Add a dedicated key, e.g. `quantity_template_bytes` and `quantity_template_meta`.
+
+**Patch (core idea)**
+
+In `render_quantity_template_section()`:
+
+```python
+from services.session_state_manager import SessionStateManager
+
+def render_quantity_template_section():
+    ...
+    # At top of function, read any existing generated file
+    generated_bytes = SessionStateManager.get("quantity_template_bytes")
+    generated_meta = SessionStateManager.get("quantity_template_meta", {})
+
+    ...
+
+    with col2:
+        generate_clicked = st.button(
+            "📥 Generate Quantity Template",
+            key="generate_quantity_template",
+            disabled=not (has_active_project and zone_floors),
+            help="Generate quantity template based on current project and tasks",
+            use_container_width=True
+        )
+
+    if generate_clicked:
+        # existing generation logic, but at the end:
+        excel_data = FileHandler.create_excel_with_validation({...})
+        SessionStateManager.set("quantity_template_bytes", excel_data)
+        SessionStateManager.set("quantity_template_meta", {
+            "rows": len(quantity_df),
+            "source": source_note,
+            "timestamp": pd.Timestamp.now().isoformat()
+        })
+        st.success(f"✅ Generated quantity template with {len(quantity_df)} rows")
+
+    # Outside the button block: always show download if bytes exist
+    generated_bytes = SessionStateManager.get("quantity_template_bytes")
+    generated_meta = SessionStateManager.get("quantity_template_meta", {})
+
+    if generated_bytes:
+        rows = generated_meta.get("rows", 0)
+        source = generated_meta.get("source", "unknown")
+        st.download_button(
+            label=f"📥 Download Quantity Template ({rows} rows, {source} tasks)",
+            data=generated_bytes,
+            file_name=f"quantity_template_{source}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="download_quantity_excel_persisted"
+        )
+```
+
+This way, once generated, the download button persists across reruns until you clear it (e.g. when clearing uploads or changing project).
+
+---
+
+### 1.2 Quantity template only has 18 rows instead of per‑zone‑per‑floor
+
+**Problem**
+
+You expect rows = (#base tasks that repeat on floors) × (#zones) × (#floors+1). You’re only getting 18 rows for a 3‑zone project, which suggests:
+
+- Either `zones_floors` is not correctly populated (e.g. floors = 0), or
+- `repeat_on_floor` is `False` for most tasks, or
+- The `base_tasks_dict` passed to `TaskGenerator.generate_task_combinations` is not what you think.
+
+In `render_quantity_template_section` you do:
+
+```python
+base_tasks = dataframe_to_basetasks(task_source_df)
+quantity_combinations = TaskGenerator.generate_task_combinations(
+    base_tasks,
+    zone_floors,
+    zone_sequence,
+    include_all_combinations=True
+)
+```
+
+`generate_task_combinations`:
+
+```python
+for base_id, base_task in base_tasks_dict.items():
+    ...
+    if getattr(base_task, "repeat_on_floor", True):
+        for floor in range(0, max_floor + 1):
+            combinations.append(...)
+    else:
+        combinations.append(... floor=0 ...)
+```
+
+So the logic is correct. The likely issues:
+
+1. **`zone_floors`**: In `project_setup`, you store `max_floors` as an integer. That’s fine. But you must ensure that for each zone you actually set a non‑zero floor count if you expect multiple floors.
+
+2. **`repeat_on_floor`**: In `utils/load_defaults.load_default_tasks`, you correctly map `repeat_on_floor` from `BaseTask`. But if your uploaded tasks file doesn’t have `repeat_on_floor` or has it as string `"False"` that doesn’t parse correctly, `_parse_bool` might default to `True` or `False` incorrectly.
+
+3. **Wrong base_tasks source**: In `TemplateExporter.export_quantity_template` you use `SessionStateManager.get('uploaded_tasks')` or defaults. In `template_manager` you also use `SessionStateManager.get_template_data('tasks')`. These should be consistent.
+
+**Concrete fixes**
+
+a) Ensure `repeat_on_floor` is correctly parsed:
+
+In `TaskGenerator._parse_bool`:
+
+```python
+@staticmethod
+def _parse_bool(value, default: bool = True) -> bool:
+    """Parse boolean value"""
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ['true', 'yes', '1', 't', 'y']:
+            return True
+        if v in ['false', 'no', '0', 'f', 'n']:
+            return False
+        return default
+    return bool(value) if value is not None else default
+```
+
+This avoids ambiguous strings defaulting incorrectly.
+
+b) Add debug logging to confirm counts:
+
+In `TemplateExporter.export_quantity_template` and in `render_quantity_template_section`, after `quantity_combinations`:
+
+```python
+logger.info(
+    f"Quantity combinations: {len(quantity_combinations)} "
+    f"(base_tasks={len(base_tasks)}, zones={len(zone_floors)}, "
+    f"floors={zone_floors}, include_all={include_all_combinations})"
+)
+```
+
+c) Ensure `zone_floors` is non‑zero for test project. In `project_setup`, you default `max_floors=5`, so that’s fine. But if user sets 0, they’ll only get floor 0.
+
+If you want a minimum of 1 floor for multi‑storey logic, change:
+
+```python
+max_floors = st.number_input(
+    "Max Floors", 
+    min_value=0, 
+    max_value=100, 
+    value=5, 
+    ...
+)
+```
+
+to `min_value=1` if that matches your domain.
+
+d) If you want **all tasks** to repeat on floors by default, ensure default tasks have `repeat_on_floor=True` where appropriate. In `defaults/tasks.py` many tasks have `repeat_on_floor=False` (e.g. deep foundations, radier, etc.). That’s realistic, but if you expect 600 rows, you must check how many tasks actually have `repeat_on_floor=True`.
+
+---
+
+### 1.3 Preview upload section is doubled in each tab
+
+**Problem**
+
+In `template_manager.show()` you have:
+
+- A generic `render_template_tab` that:
+  - Shows a checkbox “Preview default … template”
+  - If not default, shows a `file_uploader` and calls `process_uploaded_file`.
+- Then inside each data table component (`render_tasks_table`, `render_workers_table`, `render_equipment_table`) you also have:
+  - Another checkbox “Use default …”
+  - Another `file_uploader`.
+
+So each tab has two upload/preview flows.
+
+**Fix – Single source of truth**
+
+Decide:
+
+- **Template Manager page** is responsible for upload + validation + storing in `SessionStateManager`.
+- Data table components (`tasks_table.py`, etc.) should only **display** what’s already in session (uploaded or default), and not re‑upload.
+
+So:
+
+1. **Remove upload logic from data table components** (or gate it behind a debug flag).
+2. Keep upload logic only in `template_manager.render_template_tab`.
+
+**Concrete changes**
+
+In `components/data_tables/tasks_table.py`:
+
+- Remove the “Quick upload option” block (CASE 3) and the `file_uploader` there.
+- Remove the checkbox that toggles default vs uploaded; instead, read the flag from `SessionStateManager` and don’t let the user change it here.
+
+Simplified version:
+
+```python
+def render_tasks_table():
+    st.subheader("📋 Tasks Template")
+
+    use_default = SessionStateManager.get_tm_default_flag('tasks')
+    uploaded_tasks = SessionStateManager.get_template_data('tasks')
+
+    st.caption("Upload & validation are managed in the Template Manager page.")
+
+    if use_default or uploaded_tasks is None or uploaded_tasks.empty:
+        df = load_default_tasks()
+        # show filters + stats as you already do
+        ...
+        return df
+    else:
+        df = uploaded_tasks
+        # show filters + stats as you already do
+        ...
+        return df
+```
+
+Do the same simplification for `workers_table.py` and `equipments_table.py`.
+
+In `template_manager.render_template_tab`, keep the upload + validation logic as is, but **remove** the extra `file_uploader` in the “Preview” section that is independent of `TemplateService`. You already have `process_uploaded_file` that uses `TemplateService`. Use only that.
+
+---
+
+## 2. Calendar – Allow holidays as date intervals
+
+You want users to define holidays as:
+
+- Single dates (already supported), and
+- Date ranges (start–end intervals).
+
+### UI changes in `render_calendar_settings_tab`
+
+Add a section for “Holiday Periods”:
+
+```python
+st.subheader("Holiday Periods (Date Ranges)")
+
+holiday_periods = project.get('calendar_settings', {}).get('holiday_periods', [])
+# Normalize to list of dicts: [{'start': 'YYYY-MM-DD', 'end': 'YYYY-MM-DD'}, ...]
+
+col_hp1, col_hp2, col_hp3 = st.columns([2, 2, 1])
+with col_hp1:
+    hp_start = st.date_input("Holiday Start", key="hp_start")
+with col_hp2:
+    hp_end = st.date_input("Holiday End", key="hp_end")
+with col_hp3:
+    if st.button("➕ Add Holiday Period", key="add_holiday_period", use_container_width=True):
+        if hp_start and hp_end and hp_end >= hp_start:
+            holiday_periods.append({
+                "start": hp_start.isoformat(),
+                "end": hp_end.isoformat()
+            })
+            st.success(f"Added holiday period: {hp_start} → {hp_end}")
+        else:
+            st.error("End date must be on or after start date.")
+
+# Show existing periods
+if holiday_periods:
+    with st.expander("Configured Holiday Periods"):
+        for i, p in enumerate(holiday_periods):
+            c1, c2, c3 = st.columns([3, 3, 1])
+            with c1:
+                st.write(p["start"])
+            with c2:
+                st.write(p["end"])
+            with c3:
+                if st.button("Remove", key=f"remove_hp_{i}"):
+                    holiday_periods.pop(i)
+                    st.experimental_rerun()
+```
+
+When saving calendar settings:
+
+```python
+new_calendar_settings = {
+    'workweek': workweek_numeric,
+    'holidays': sorted(set(holidays)),
+    'holiday_periods': holiday_periods,
+    'work_hours_per_day': work_hours,
+    'shift_hours': new_shift_hours
+}
+```
+
+### Calendar engine changes
+
+In `planning_engine/calendar.py`, extend `AdvancedCalendar` to accept `holiday_periods` and expand them into individual dates:
+
+```python
+class AdvancedCalendar:
+    def __init__(self, start_date: pd.Timestamp, holidays: Optional[List] = None, 
+                 workweek: Optional[List[int]] = None,
+                 holiday_periods: Optional[List[Dict[str, str]]] = None):
+        self.current_date = pd.to_datetime(start_date)
+        self.workweek = workweek or [0, 1, 2, 3, 4]
+
+        # Single-day holidays
+        single_days = set(pd.to_datetime(h).normalize() for h in (holidays or []))
+
+        # Interval holidays
+        interval_days = set()
+        for p in (holiday_periods or []):
+            try:
+                start = pd.to_datetime(p["start"]).normalize()
+                end = pd.to_datetime(p["end"]).normalize()
+                if end < start:
+                    continue
+                current = start
+                while current <= end:
+                    interval_days.add(current)
+                    current += pd.Timedelta(days=1)
+            except Exception:
+                continue
+
+        self.holidays = single_days.union(interval_days)
+```
+
+Then update `run_schedule` in `generate_schedule.py` to pass `holiday_periods`:
+
+```python
+calendar_config = project_config.get('calendar', {})
+holiday_periods = calendar_config.get('holiday_periods', [])
+
+calendar = AdvancedCalendar(
+    start_date=start_date,
+    holidays=calendar_config.get('holidays', []),
+    workweek=workweek,
+    holiday_periods=holiday_periods
+)
+```
+
+---
+
+## 3. “Better than Primavera/MS Project/Autodesk” – Without Over‑engineering
+
+You already have:
+
+- Resource‑based scheduling with acceleration and max crews/equipment.
+- Discipline‑level zone sequencing.
+- Calendar with holidays and workweek.
+- CPM analysis and weekly progress exports.
+- Interactive Gantt with filters and split‑PNG export.
+
+To compete with high‑end tools **at prototype level**, focus on:
+
+- **Clarity of configuration** (Project Setup as single source of truth – you already do this via `ProjectManager`).
+- **Smart defaults** (pre‑filled acceleration, shift multipliers, calendars).
+- **Explainability**: show why a task has a certain duration and start date (resource bottlenecks, predecessors, acceleration).
+
+I’ll fold concrete enhancements into later sections (planning engine, monitoring, architecture).
+
+--- 
+
+## 4. Advanced Review of `planning_engine` and Algorithms
+
+### 4.1 Scheduler (`AdvancedScheduler`)
+
+Strengths:
+
+- Topological scheduling with predecessor checks.
+- Resource‑constrained scheduling via `AdvancedResourceManager` and `EquipmentResourceManager`.
+- Duration methods: FIXED, QUANTITY_BASED, RESOURCE_BASED.
+- Calendar‑aware (workdays, holidays).
+- Cross‑floor and zone‑group dependencies.
+
+Issues / Improvements:
+
+1. **Complexity & performance**
+
+   - `MAX_FORWARD_ATTEMPTS = 3000` and `MAX_SCHEDULING_ATTEMPTS = 10000` are hardcoded. For large projects, this can be slow or fail without clear diagnostics.
+   - `_allocate_and_schedule_task` repeatedly calls `_allocate_resources_for_window` and `_check_feasibility` in a loop, moving start date by 1 workday each time.
+
+   **Enhancement**: Add a **search horizon** and better error messages:
+
+   ```python
+   if forward_attempts >= MAX_FORWARD_ATTEMPTS:
+       raise RuntimeError(
+           f"Could not find resource window for task {task.id} ({task.name}) "
+           f"within {MAX_FORWARD_ATTEMPTS} workdays from {start_date.date()}. "
+           f"Check resource pools and acceleration factors."
+       )
+   ```
+
+   And make `MAX_FORWARD_ATTEMPTS` configurable via `project_config['resource_limits']`.
+
+2. **No explicit priority rules**
+
+   Currently, tasks are scheduled in the order they become “ready” (predecessors done). For high‑end behavior, you should allow **priority rules**:
+
+   - Shortest duration first (SDF)
+   - Most successors / highest criticality first
+   - Zone‑based priority
+
+   **Enhancement**: Add a simple priority function:
+
+   ```python
+   def _task_priority(self, task: Task) -> int:
+       # Example: earlier discipline, lower floor, shorter nominal duration
+       return (
+           0,  # placeholder for user-defined priority
+           task.floor,
+           task.nominal_duration
+       )
+   ```
+
+   Then, instead of `ready = deque([...])`, use a priority queue or sort `ready` each iteration.
+
+3. **CPM integration**
+
+   You already export CPM via `CPMAnalyzer`. To be “better than Primavera”, you should:
+
+   - Mark tasks as critical in the `Task` objects (`is_critical` flag).
+   - Use CPM float to influence resource allocation (e.g., allow more flexibility on non‑critical tasks).
+
+   **Enhancement**: After schedule generation, run CPM and annotate tasks:
+
+   ```python
+   from planning_engine.CPM import CPMAnalyzer
+
+   def annotate_critical_path(self, schedule: Dict[str, Tuple[pd.Timestamp, pd.Timestamp]]):
+       durations = {t.id: max(1, (schedule[t.id][1] - schedule[t.id][0]).days)
+                    for t in self.tasks if t.id in schedule}
+       dependencies = {t.id: t.predecessors for t in self.tasks}
+       cpm = CPMAnalyzer(list(durations.keys()), durations, dependencies).run()
+       critical_ids = set(cpm.get_critical_tasks())
+       for t in self.tasks:
+           t.is_critical = t.id in critical_ids
+   ```
+
+   Call this at the end of `generate()`.
+
+4. **Resource leveling / smoothing**
+
+   Currently, you allocate resources greedily. For a competitive tool, you might add:
+
+   - A post‑processing step that shifts non‑critical tasks within their float to reduce resource peaks (simple heuristic).
+
+   This can be a future enhancement; for now, at least expose resource usage charts (you already do via `BasicReporter.export_resource_utilization`).
+
+---
+
+## 5. Productivity per Day vs per Hour + Units (m³, kg, etc.)
+
+You want:
+
+- Users to choose whether productivity rates are **per hour** or **per day**.
+- Tasks and BaseTasks to have a new attribute `unit` (e.g., "m³", "kg", "m²").
+- Planning engine and project setup to respect this.
+
+### 5.1 Extend domain models
+
+In `defaults/domain_models.py`, update `BaseTask` and `Task`:
+
+```python
+@dataclass
+class BaseTask:
+    ...
+    unit_duration: int
+    resource_type: str 
+    task_type: TaskType 
+    unit: str = "unit"  # NEW: e.g. "m³", "kg", "m²"
+    ...
+```
+
+```python
+@dataclass
+class Task:
+    ...
+    unit_duration: int
+    resource_type: str
+    task_type: TaskType
+    unit: str = "unit"  # NEW
+    ...
+```
+
+Update `defaults/tasks.py` to pass `unit` where meaningful, e.g.:
+
+```python
+BaseTask(
+    id="TER-03",
+    name="Excavation en Masse",
+    discipline="Terrassement",
+    sub_discipline="Excavation",
+    resource_type="ConducteurEngins",
+    task_type="equipment",
+    base_duration=10,
+    min_equipment_needed={"Pelle": 2, "Chargeuse": 1, "Camion": 3},
+    min_crews_needed=4,
+    predecessors=["TER-02"],
+    repeat_on_floor=False,
+    duration_method="QUANTITY_BASED",
+    unit_duration=1,
+    unit="m³"
+)
+```
+
+### 5.2 Extend default tasks DataFrame
+
+In `utils/load_defaults.load_default_tasks`, add `unit` column:
+
+```python
+rows.append({
+    ...
+    "unit": getattr(task, "unit", "unit"),
+    ...
+})
+
+expected_columns = [
+    'id', 'name', 'discipline', 'sub_discipline', 'base_duration',
+    'duration_method', 'unit_duration', 'resource_type', 'task_type', 
+    'min_crews_needed', 'min_equipment_needed', 'predecessors', 
+    'cross_floor_links', 'repeat_on_floor', 'delay', 'weather_sensitive', 
+    'quality_gate', 'included', 'unit'  # NEW
+]
+```
+
+### 5.3 Parse `unit` in `TaskGenerator._create_basetask_from_row`
+
+```python
+return BaseTask(
+    ...
+    unit=str(row.get('unit', 'unit')),
+    ...
+)
+```
+
+And in `_create_tasks_from_combinations`, pass `unit` to `Task`:
+
+```python
+t = Task(
+    ...
+    unit=getattr(base_task, "unit", "unit"),
+    ...
+)
+```
+
+### 5.4 Productivity per hour vs per day
+
+Add a **project‑level setting** in `ProjectManager.DEFAULT_PROJECT_STRUCTURE`:
+
+```python
+'planning_parameters': {
+    'acceleration_factors': {},
+    'resource_limits': {...},
+    'quality_gates': {...},
+    'productivity_mode': 'per_day'  # NEW: 'per_day' or 'per_hour'
+},
+```
+
+In `render_planning_parameters_tab` (project_setup):
+
+```python
+planning_params = project.get('planning_parameters', {})
+productivity_mode = planning_params.get('productivity_mode', 'per_day')
+
+productivity_mode = st.radio(
+    "Productivity Rates Mode",
+    ["per_day", "per_hour"],
+    index=["per_day", "per_hour"].index(productivity_mode),
+    help="Choose whether productivity rates are defined per day or per hour."
+)
+...
+if st.button("💾 Save Planning Parameters", ...):
+    new_planning_params = {
+        'acceleration_factors': acceleration_factors,
+        'resource_limits': {...},
+        'quality_gates': {...},
+        'productivity_mode': productivity_mode
+    }
+```
+
+### 5.5 Use productivity mode in `DurationCalculator`
+
+In `DurationCalculator.__init__`, store:
+
+```python
+self.productivity_mode = (project_config or {}).get(
+    'planning_parameters', {}
+).get('productivity_mode', 'per_day')
+self.work_hours_per_day = (project_config or {}).get(
+    'calendar', {}
+).get('work_hours_per_day', 8)
+```
+
+Then in `_get_productivity_rate`, interpret:
+
+```python
+def _get_productivity_rate(self, resource, task_id: str, default: float = 1.0) -> float:
+    ...
+    rate = ...
+    # Convert per-hour to per-day if needed
+    if self.productivity_mode == 'per_hour':
+        return rate * self.work_hours_per_day
+    return rate
+```
+
+This way, all downstream calculations (qty / daily_prod) remain in **days**, but you can store rates per hour in templates.
+
+You may also want to expose `work_hours_per_day` in `calendar_settings` (you already do) and ensure `ProjectManager.get_active_project_config()` passes it:
+
+```python
+def get_active_project_config():
+    project = ProjectManager.get_or_create_active_project()
+    return {
+        'calendar': project.get('calendar_settings', {}),
+        'acceleration': ...,
+        'resource_limits': ...,
+        'advanced': ...,
+        'planning_parameters': project.get('planning_parameters', {})
+    }
+```
+
+Then in `run_schedule`:
+
+```python
+project_config = ProjectManager.get_active_project_config()
+duration_calc = DurationCalculator(
+    workers_dict,
+    equipment_dict,
+    quantity_matrix,
+    acceleration_factors=project_config.get('acceleration', {}),
+    shift_factor=shift_factor,
+    project_config=project_config
+)
+```
+
+---
+
+## 6. Additional Potential Enhancements in Planning Logic
+
+Given the above, here are **high‑impact but not over‑engineered** enhancements:
+
+1. **Task calendars / exceptions**: Allow certain tasks to use a different calendar (e.g., night shift only, weekend work). You can add a `calendar_profile` field to `BaseTask` and adjust `AdvancedCalendar` or wrap it.
+
+2. **Soft constraints for acceleration**: Instead of hard `factor`, allow a “cost of acceleration” and compute a simple trade‑off (e.g., more crews = shorter duration but higher cost). You already have cost per day in `WorkerResource` and `EquipmentResource`.
+
+3. **Zone‑based resource caps**: In dense zones, limit max crews per zone to avoid overcrowding. Add `max_crews_per_zone` in `planning_parameters.resource_limits` and enforce it in `AdvancedResourceManager.compute_allocation` by summing allocations per zone.
+
+4. **Scenario comparison**: Store multiple schedules in `project['project_data']['schedules']` with tags (e.g., “baseline”, “accelerated”) and allow switching between them in UI.
+
+---
+
+## 7. Monitoring – Advanced Review and Enhancements
+
+Current monitoring pages (`progress_monitoring.py`, `performance_dashboard.py`) are **stubs** and not aligned with the new reporting engine (`MonitoringReporter` in `reporting.py`).
+
+### 7.1 Use generated schedule DataFrame, not raw dict
+
+In `generate_schedule`, you already store:
+
+```python
+SessionStateManager.set('schedule_dataframe', schedule_df)
+SessionStateManager.set('generated_schedule', schedule)
+```
+
+But monitoring pages use `st.session_state.generated_schedule` as if it were a DataFrame with `task_id`, etc. That’s inconsistent.
+
+**Fix**: Standardize:
+
+- `schedule_dataframe` is the canonical schedule for monitoring.
+- `generated_schedule` is the dict for internal use.
+
+### 7.2 Progress Monitoring page
+
+Replace `progress_monitoring_page` with a version that:
+
+- Uses `SessionStateManager.get('schedule_dataframe')`.
+- Uses `MonitoringReporter` to compute S‑curve and deviation.
+- Allows progress upload with columns: `Date`, `TaskID`, `Progress` (0–1 or 0–100).
+
+Example:
+
+```python
+from services.session_state_manager import SessionStateManager
+from reporting import MonitoringReporter
+
+def show():
+    st.title("📈 Progress Monitoring")
+
+    schedule_df = SessionStateManager.get('schedule_dataframe')
+    if schedule_df is None or schedule_df.empty:
+        st.warning("No schedule available. Please generate a schedule first.")
+        return
+
+    st.subheader("1. Planned Schedule (Baseline)")
+    st.dataframe(schedule_df[['TaskID', 'TaskName', 'Discipline', 'Zone', 'Floor', 'Start', 'End']], height=300)
+
+    st.subheader("2. Upload Actual Progress")
+    progress_file = st.file_uploader("Upload Progress CSV", type=["csv"])
+    if progress_file:
+        actual_progress_df = pd.read_csv(progress_file)
+        # Normalize columns
+        if 'Progress' in actual_progress_df.columns:
+            if actual_progress_df['Progress'].max() > 1.0:
+                actual_progress_df['Progress'] = actual_progress_df['Progress'] / 100.0
+        SessionStateManager.set('actual_progress', actual_progress_df)
+        st.success(f"Loaded {len(actual_progress_df)} progress records.")
+        st.dataframe(actual_progress_df.head(), height=200)
+    else:
+        st.info("Expected columns: Date, TaskID, Progress (0–1 or 0–100).")
+        return
+
+    st.subheader("3. Planned vs Actual Analysis")
+    actual_df = SessionStateManager.get('actual_progress')
+    if actual_df is not None and not actual_df.empty:
+        reporter = MonitoringReporter(
+            reference_schedule=schedule_df[['TaskID', 'TaskName', 'Start', 'End']],
+            actual_progress=actual_df.rename(columns={'TaskID': 'TaskID', 'Date': 'Date', 'Progress': 'Progress'})
+        )
+        analysis_df = reporter.compute_analysis()
+        st.dataframe(analysis_df.head(), height=200)
+
+        st.plotly_chart(reporter.generate_scurve(), use_container_width=True)
+        st.plotly_chart(reporter.generate_deviation_chart(), use_container_width=True)
+```
+
+### 7.3 Performance Dashboard
+
+Use the same `analysis_df` from `MonitoringReporter` and add:
+
+- SPI (Schedule Performance Index) approximated as `CumulativeActual / PlannedProgress`.
+- Highlight periods with large negative deviation.
+
+Example:
+
+```python
+def show():
+    st.title("📊 Performance Dashboard")
+
+    schedule_df = SessionStateManager.get('schedule_dataframe')
+    actual_df = SessionStateManager.get('actual_progress')
+
+    if schedule_df is None or actual_df is None:
+        st.warning("Need both schedule and progress data.")
+        return
+
+    reporter = MonitoringReporter(
+        reference_schedule=schedule_df[['TaskID', 'TaskName', 'Start', 'End']],
+        actual_progress=actual_df
+    )
+    analysis_df = reporter.compute_analysis()
+
+    st.subheader("KPIs")
+    latest = analysis_df.iloc[-1]
+    planned = latest['PlannedProgress']
+    actual = latest['CumulativeActual']
+    spi = actual / planned if planned > 0 else 1.0
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.metric("Planned Progress", f"{planned*100:.1f}%")
+    with col2:
+        st.metric("Actual Progress", f"{actual*100:.1f}%")
+    with col3:
+        st.metric("SPI (Schedule Performance Index)", f"{spi:.2f}")
+
+    st.subheader("Deviation Over Time")
+    st.plotly_chart(reporter.generate_deviation_chart(), use_container_width=True)
+```
+
+This brings you closer to Primavera‑style monitoring without over‑engineering.
+
+---
+
+## 8. Redundancy, Over‑engineering, and Global Consistency
+
+### 8.1 Redundancy
+
+Key redundancies:
+
+1. **Template upload logic** duplicated:
+   - In `template_manager` and in each data table component.
+   - Fix: centralize in `TemplateService` + `template_manager`; data tables become read‑only views.
+
+2. **Quantity template generation** duplicated:
+   - In `TemplateExporter.export_quantity_template` and in `template_manager.render_quantity_template_section`.
+   - Fix: use `TemplateExporter.export_quantity_template()` everywhere, or refactor the shared logic into a helper (e.g., `TaskGenerator.generate_task_combinations`) and call it from both places with consistent parameters.
+
+3. **Project access**:
+   - Sometimes via `SessionStateManager.get_active_project()`, sometimes via `ProjectManager.get_or_create_active_project()`.
+   - Fix: always use `ProjectManager` for project data; `SessionStateManager` should only store the `projects` dict and `active_project` name.
+
+### 8.2 Over‑engineering
+
+Some parts are more complex than needed for a prototype:
+
+- `SessionStateManager` has legacy migration, memory optimization, etc. That’s fine, but for clarity:
+  - Keep only what’s used.
+  - Document key responsibilities: “session keys, uploads, validation, schedule results”.
+
+- `FileHandler.detect_template_type` is not used in most flows; either integrate it or remove it.
+
+### 8.3 Global consistency & architecture
+
+Target architecture:
+
+- **Domain layer**: `defaults/domain_models.py`, `defaults/tasks.py`, `defaults/resources.py`, `defaults/configs.py`.
+- **Engine layer**: `planning_engine/*` – pure Python, no Streamlit.
+- **Services layer**: `services/*` – `ProjectManager`, `SessionStateManager`, `TemplateService`, `ErrorHandler`.
+- **UI layer**: `scheduling_pages/*`, `monitoring_pages/*`, `components/*`, `app.py`.
+
+Consistency rules:
+
+1. **Project data**:
+   - Always read/write via `ProjectManager`.
+   - `SessionStateManager` only stores the `projects` dict and `active_project` name; it should not be the place where business logic lives.
+
+2. **Templates**:
+   - Upload + validation: `TemplateService` + `FileHandler` + `TemplateValidator`.
+   - Storage: `SessionStateManager.set_template_data`.
+   - Display: data table components.
+
+3. **Configuration**:
+   - All configuration (calendar, planning parameters, advanced settings) lives in `ProjectManager.DEFAULT_PROJECT_STRUCTURE` and is edited via `project_setup`.
+   - `ProjectManager.get_active_project_config()` is the **only** way the planning engine gets configuration.
+
+4. **Monitoring**:
+   - Use `schedule_dataframe` and `actual_progress` as canonical data.
+   - Use `MonitoringReporter` for analysis.
+
+By applying these consistency rules and the concrete fixes above, you’ll have:
+
+- A cleaner, more predictable architecture.
+- A template manager that behaves correctly and is easy to use.
+- A planning engine that is explainable and extensible.
+- Monitoring that is closer to professional tools, without over‑engineering.

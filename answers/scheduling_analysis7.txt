@@ -1,0 +1,761 @@
+Section 1 — Conceptual Shift
+----------------------------
+
+The current prototype is already close to a “planning compiler” for buildings. The evolution is:
+
+- **From**: “Building planner with floors/zones and hard-coded building semantics”
+- **To**: “Civil project planning compiler” where:
+  - The **input** is: project type, spatial breakdown, quantities, methods, resources, and rules.
+  - The **output** is: a large CPM schedule with activities, durations, dependencies, and resource allocations.
+
+Key conceptual shifts:
+
+1. **Spatial abstraction**  
+   - Today: `zone` + `floor` are implicitly “building floors”.  
+   - Target: generic **location model** that can represent:
+     - Building floors (vertical repetition)
+     - Road chainages/segments (linear)
+     - Bridge spans/piers/segments (segment/span)
+     - Any civil work broken into “location units”.
+
+2. **Rule-based logic instead of building-specific logic**  
+   - Today: TaskGenerator assumes floors, vertical repetition, cross-floor links.  
+   - Target: TaskGenerator uses **generic location rules**:
+     - “Repeat per location unit”
+     - “Predecessor in same location”
+     - “Predecessor in upstream/downstream segment”
+     - “Lag between disciplines in same location”.
+
+3. **Project-type-specific configuration, shared engine**  
+   - Today: building assumptions are scattered (e.g., floor labels, basement logic).  
+   - Target: project type is a **configuration profile** that:
+     - Defines spatial axes and labels.
+     - Defines default discipline flows and offsets.
+     - Uses the same scheduling, duration, and resource engines.
+
+4. **Planning compiler mindset preserved**  
+   - No manual activity editing.
+   - Users configure:
+     - Spatial breakdown
+     - Quantities per location
+     - Methods (task templates)
+     - Resource pools
+     - Rules (flows, lags, parallelism)
+   - Engine compiles this into a schedule, CPM, and resource usage.
+
+---
+
+Section 2 — Unified Project Abstraction Model
+---------------------------------------------
+
+### 2.1 Project Types
+
+Introduce a simple **ProjectType** enum (no DB, just config):
+
+- `BUILDING`
+- `ROAD`
+- `BRIDGE`
+- `LINEAR_INFRA` (pipelines, rail, canals)
+- `GENERIC_CIVIL` (catch-all)
+
+Each project type is a **profile** that defines:
+
+- Spatial axes and units.
+- Default discipline sets and flows.
+- Typical location-based dependency rules.
+
+This is configuration-only (e.g., in `defaults/configs.py`), not separate code paths.
+
+### 2.2 Spatial Decomposition (Generic)
+
+Replace hard-coded `zone` + `floor` semantics with a **generic location model**:
+
+#### Core concepts
+
+- **LocationAxis**: a named axis of decomposition:
+  - Examples:
+    - Building: `["Zone", "Level"]`
+    - Road: `["Section", "Chainage"]`
+    - Bridge: `["Span", "Segment"]`
+- **LocationUnit**: a concrete combination of axis values:
+  - Example:
+    - Building: `{"Zone": "A", "Level": 3}`
+    - Road: `{"Section": "S1", "Chainage": "0+200–0+400"}`
+    - Bridge: `{"Span": "S2", "Segment": "Seg3"}`
+
+Internally, we can still store a **canonical pair** for backward compatibility:
+
+- `primary_location` (string, e.g., Zone/Section/Span)
+- `secondary_location` (int or string, e.g., Floor/ChainageIndex/SegmentIndex)
+
+But the **API** and configuration should talk in terms of **axes** and **location units**.
+
+#### Implementation direction
+
+- Add a `spatial_model` section to project config:
+
+```python
+"spatial_model": {
+    "project_type": "BUILDING",
+    "axes": [
+        {"name": "Zone", "kind": "discrete"},
+        {"name": "Level", "kind": "integer", "min": -2, "max": 20}
+    ],
+    "location_units": [
+        # optional explicit list; otherwise derived from axes ranges
+    ]
+}
+```
+
+- For roads:
+
+```python
+"spatial_model": {
+    "project_type": "ROAD",
+    "axes": [
+        {"name": "Section", "kind": "discrete"},
+        {"name": "ChainageIndex", "kind": "integer", "min": 0, "max": 50}
+    ],
+    "chainage_step_m": 50  # 50 m segments
+}
+```
+
+- For bridges:
+
+```python
+"spatial_model": {
+    "project_type": "BRIDGE",
+    "axes": [
+        {"name": "Span", "kind": "discrete"},
+        {"name": "Segment", "kind": "integer", "min": 1, "max": 10}
+    ]
+}
+```
+
+The existing `zone_floors` can be mapped to:
+
+- `primary_axis = "Zone"`
+- `secondary_axis = "Level"`
+- `zone_floors[zone] = max_level` → location units for that zone.
+
+### 2.3 Discipline & Scope Abstraction
+
+Keep disciplines as they are, but generalize:
+
+- **Discipline**: high-level category (Terrassement, GrosŒuvre, Earthworks, Pavement, etc.).
+- **Sub-discipline**: finer breakdown (Excavation, Base Course, Wearing Course, etc.).
+- **Scope pattern**: how a base task applies across locations:
+  - Already partially modeled via `FloorScope`:
+    - `ALL` → all location units along secondary axis.
+    - `GROUND_ONLY` → only base level / chainage index 0.
+    - `ROOFTOP_ONLY` → last level / last segment.
+    - `BASEMENT`, `MULTI_BASEMENT`, `NONE`.
+
+For linear works, we can **reuse FloorScope semantics**:
+
+- `ALL` → all chainage indices.
+- `GROUND_ONLY` → first segment.
+- `ROOFTOP_ONLY` → last segment.
+- `NONE` → location-agnostic tasks (e.g., design, mobilization).
+
+We only need to rename conceptually in UI (e.g., “Segment scope” for roads) but keep the enum.
+
+---
+
+Section 3 — Optimal User Configuration Schema
+---------------------------------------------
+
+Goal: **minimal but sufficient** configuration to generate a Primavera-level schedule across project types.
+
+### 3.1 Configuration Hierarchy
+
+1. **Project (basic_info + type)**
+2. **Spatial model (location axes & units)**
+3. **Disciplines & methods (task templates)**
+4. **Quantities per location**
+5. **Resources (worker & equipment pools)**
+6. **Rules (flows, lags, parallelism)**
+7. **Constraints & calendars**
+
+Below is what is **required**, **optional**, **derived**, and **hidden**.
+
+### 3.2 Project
+
+**User-configured (required)**
+
+- Project name
+- Project type (BUILDING / ROAD / BRIDGE / LINEAR_INFRA / GENERIC_CIVIL)
+- Start date
+- (Optional) Client, description
+
+**Derived / hidden**
+
+- Internal IDs, version, timestamps (already in `ProjectManager`).
+
+### 3.3 Spatial Units
+
+**User-configured (required)**
+
+- For BUILDING (current behavior, slightly generalized):
+  - Zones (e.g., A, B, C)
+  - Max level per zone (floors, including basements if needed)
+- For ROAD:
+  - Sections (e.g., S1, S2)
+  - Total length per section (m)
+  - Segment length (e.g., 50 m) → engine derives chainage indices.
+- For BRIDGE:
+  - Spans (e.g., S1, S2)
+  - Segments per span (integer)
+
+**Optional**
+
+- Explicit location units override (advanced tab): user can upload or define a table of location units if they want non-uniform segments.
+
+**Derived automatically**
+
+- Full list of **location units** (Zone/Level, Section/ChainageIndex, Span/Segment).
+- Human-readable labels (GF, L1, B1, 0+200–0+250, Span2-Seg3).
+
+**Never exposed as editable**
+
+- Internal numeric indices for locations.
+- Any low-level mapping used by TaskGenerator.
+
+### 3.4 Disciplines & Methods (Task Templates)
+
+**User-configured (optional, but powerful)**
+
+- Which **disciplines/sub-disciplines** to include from defaults:
+  - UI: multi-select of disciplines from `BASE_TASKS`.
+- Ability to:
+  - Exclude some default base tasks.
+  - Add a few custom base tasks (via template upload).
+
+**Required for schedule generation**
+
+- A **tasks template** (either default or uploaded) that:
+  - Has `id`, `name`, `discipline`, `duration_method`, `resource_type`, `task_type`, `floor_scope` (or equivalent).
+  - For QUANTITY_BASED tasks: `unit_duration`.
+
+**Derived automatically**
+
+- Task type enums, duration methods, floor scopes (normalized by `ProjectManager.normalize_*`).
+- Quality gates, weather sensitivity, complexity, etc., from templates.
+
+**Never exposed directly**
+
+- Internal IDs for dependencies between base tasks beyond what’s in the template.
+- Low-level cross-floor / cross-location dependency logic (only rule-level configuration is exposed).
+
+### 3.5 Quantities per Location
+
+**User-configured (required)**
+
+- Quantity matrix per **TaskID × LocationUnit**:
+  - For BUILDING: TaskID × Zone × Level.
+  - For ROAD: TaskID × Section × ChainageIndex.
+  - For BRIDGE: TaskID × Span × Segment.
+
+This is already implemented as the **Quantity Template**:
+
+- Generated from:
+  - Task templates
+  - Spatial model
+  - Zone/section/spans configuration
+  - Discipline exclusions and sequences.
+
+User only fills **Quantity** (and optionally Notes).
+
+**Derived automatically**
+
+- Quantity matrix structure: `{task_id: {secondary_index: {primary_location: quantity}}}`.
+- Zero quantities for missing cells.
+
+**Never exposed**
+
+- Internal nested dict structure; user only sees Excel.
+
+### 3.6 Resources
+
+**User-configured (optional but recommended)**
+
+- Worker template:
+  - Worker types, counts, hourly rates.
+  - Optional productivity overrides per task.
+- Equipment template:
+  - Equipment types, counts, hourly rates.
+  - Optional productivity overrides per task.
+
+If not provided, defaults from `defaults/resources.py` are used.
+
+**Derived automatically**
+
+- Productivity units normalization (per hour/day/shift).
+- Max crews/equipment per task from templates or defaults.
+
+**Never exposed**
+
+- Internal resource allocation intervals.
+- Resource calendars (we keep a single project calendar for now).
+
+### 3.7 Rules
+
+**User-configured (required for realism, but can have defaults)**
+
+1. **Location sequence rules per discipline**  
+   - Already implemented as `zone_sequence` for buildings.
+   - Generalize to **location sequence**:
+     - For BUILDING: groups of zones (as today).
+     - For ROAD: groups of sections or chainage ranges.
+     - For BRIDGE: groups of spans or segments.
+   - UI: same “zone sequence” editor, but label axes generically.
+
+2. **Discipline exclusions per location**  
+   - Already implemented as `zone_discipline_exclusions`.
+   - Generalize to `location_discipline_exclusions`.
+
+3. **Discipline offsets & lags (new, minimal)**  
+   - Simple configuration per discipline pair:
+     - “Discipline B starts X location units behind Discipline A in same axis.”
+   - Example:
+     - For building: Finishes start 2 floors below structure.
+     - For road: Asphalt starts 3 segments behind base course.
+
+This can be a simple table in an advanced tab, but for prototype we can:
+
+- Start with **vertical repetition rules** already in `TaskGenerator` (cross_floor_links).
+- Add a minimal “offset in secondary axis” per discipline pair.
+
+**Derived automatically**
+
+- Concrete predecessor links between tasks:
+  - Same location, same discipline (sequence).
+  - Same location, different disciplines (discipline flow).
+  - Different locations (location sequence groups).
+
+**Never exposed**
+
+- Individual activity-to-activity links; user only sees rules and can inspect generated dependencies in reports.
+
+### 3.8 Constraints & Calendars
+
+**User-configured (already present)**
+
+- Workweek, holidays, holiday periods.
+- Shift pattern (Day only, Day & Night, Three shifts).
+- Acceleration factors per discipline.
+- Resource limits (max crews per task, max concurrent tasks).
+- Quality gate settings (enabled, inspection time, delay).
+
+**Derived automatically**
+
+- Hours per day, shifts per day.
+- Shift factor for duration calculation.
+- Effective acceleration per discipline.
+
+**Never exposed**
+
+- Per-resource calendars (we keep a single project calendar).
+- Low-level weather impact parameters (only a simple toggle).
+
+---
+
+Section 4 — Scheduling Engine Evolution
+---------------------------------------
+
+### 4.1 Task Generation Changes
+
+Current `TaskGenerator.generate_tasks` is building-centric:
+
+- Uses `zone_floors` and `floor_scope`.
+- Assumes `zone` and `floor` semantics.
+
+We need to:
+
+1. **Introduce a generic Location object** (internal only):
+
+```python
+@dataclass
+class Location:
+    primary: str      # Zone / Section / Span
+    secondary: int    # Level / ChainageIndex / SegmentIndex
+    label: str        # GF, L1, 0+200–0+250, etc.
+```
+
+2. **Extend TaskGenerator to work with Location**:
+
+- Replace `zone` and `floor` in combinations with `Location`.
+- Keep backward compatibility by mapping:
+  - `task.zone = location.primary`
+  - `task.floor = location.secondary`
+  - `task.floor_label = location.label`.
+
+3. **Use spatial model instead of `zone_floors` directly**:
+
+- Add a helper in `ProjectManager`:
+
+```python
+ProjectManager.get_location_units(project_config) -> List[Location]
+```
+
+- For BUILDING: derive from `zone_floors` and `basement_levels`.
+- For ROAD: derive from sections, length, and segment length.
+- For BRIDGE: derive from spans and segments.
+
+4. **Task combination generation**:
+
+- Replace `generate_task_combinations(base_tasks, zones_floors, ...)` with:
+
+```python
+generate_task_combinations(base_tasks, location_units, discipline_location_cfg, exclusions, ...)
+```
+
+Where:
+
+- `discipline_location_cfg` is the generalized version of `zone_sequence`.
+- `exclusions` is `location_discipline_exclusions`.
+
+### 4.2 Dependency Rules Definition & Application
+
+Dependencies must be **rule-based**, not manually defined per activity.
+
+We already have:
+
+- Base task predecessors (within same location).
+- Cross-floor links (vertical repetition).
+- Zone group sequencing (discipline zone sequence).
+
+We generalize to:
+
+1. **Intra-location dependencies** (same Location):
+
+- From base task `predecessors` list.
+- From cross-discipline rules (e.g., Finishes after Structure in same location).
+
+2. **Inter-location dependencies** (between Locations):
+
+- From **location sequence groups** per discipline:
+  - Group 1 locations must finish before Group 2 starts for same base task.
+- From **offset rules**:
+  - Discipline B at location index i depends on Discipline A at location index i - offset.
+
+3. **Vertical / longitudinal repetition**:
+
+- For tasks with `cross_floor_links` (or generalized `cross_location_links`):
+  - Task at location index i depends on same base task at index i - 1 (or +1 for downstream).
+
+Implementation approach:
+
+- Keep `_compute_dependencies` in `TaskGenerator`, but:
+  - Replace `floor` with `secondary_index`.
+  - Replace `zone` with `primary_location`.
+  - Add a small **rule engine** that:
+    - Reads discipline flow rules from project config.
+    - For each task, adds predecessors based on:
+      - Same location, previous discipline in flow.
+      - Previous location in same discipline (if configured).
+      - Cross-location links.
+
+The CPM engine (`CPMAnalyzer`) remains unchanged: it only needs a list of tasks, durations, and dependencies.
+
+### 4.3 CPM Consistency Across Project Types
+
+CPM is agnostic to project type:
+
+- Tasks have IDs, durations, and predecessor lists.
+- The analyzer computes ES/EF/LS/LF and float.
+
+To keep CPM valid:
+
+- Ensure **no circular dependencies** in rule generation:
+  - Validate discipline flows and location sequences (no cycles).
+- Ensure **durations are positive** (already enforced).
+- Ensure **all predecessor IDs exist** (already validated in `AdvancedScheduler`).
+
+We can add a **pre-scheduling validation** step:
+
+- Build a dependency graph at base-task + location level.
+- Detect cycles and report them as configuration errors.
+
+---
+
+Section 5 — Resource & Duration Logic
+-------------------------------------
+
+The current duration and resource logic is already sophisticated. We mainly need to:
+
+- Keep it **project-type-agnostic**.
+- Ensure it works for large linear projects (10,000+ tasks).
+
+### 5.1 Duration Computation Methods
+
+We keep the three main methods:
+
+1. **FIXED**  
+   - Duration = `base_duration` (adjusted by acceleration, shift, complexity, weather, risk).
+   - Used for supervision, approvals, non-quantity tasks.
+
+2. **QUANTITY_BASED**  
+   - Duration = `unit_duration × quantity` (per location).
+   - Quantity from quantity matrix.
+   - Adjusted by acceleration, shift, learning curve, etc.
+
+3. **RESOURCE_BASED**  
+   - Duration = quantity / (effective production per day), where:
+     - Production per day is derived from:
+       - Worker productivity rates and units (per hour/day/shift/crew-day).
+       - Equipment productivity rates and units.
+       - Allocated crews and equipment.
+   - Already implemented in `DurationCalculator`.
+
+For linear works, QUANTITY_BASED and RESOURCE_BASED are natural:
+
+- Quantity per segment (m³ of excavation, m² of pavement).
+- Productivity per crew per day.
+
+### 5.2 Resource Allocation Logic
+
+Already implemented in `AdvancedResourceManager` and `EquipmentResourceManager`:
+
+- **WorkerResourceManager**:
+  - Computes available crews per resource type.
+  - Applies acceleration factors and max_crews constraints.
+  - Allocates as many crews as possible ≥ min_crews_needed.
+
+- **EquipmentResourceManager**:
+  - Handles alternative equipment sets.
+  - Respects max_equipment per task.
+  - Tries to meet minimum, then accelerated target.
+
+For large linear projects:
+
+- The same logic applies; the only difference is **more tasks**.
+- To keep performance acceptable:
+  - Avoid extremely fine-grained segments (e.g., 1 m) in prototype.
+  - Recommend segment lengths (e.g., 25–100 m) in UI help.
+
+### 5.3 Acceleration, Limits, Calendars
+
+- **Acceleration factors**:
+  - Per discipline, already in `planning_parameters.acceleration_factors`.
+  - Used in both resource allocation and duration adjustments.
+
+- **Limits**:
+  - `max_crews_per_task`, `max_equipment_per_task`, `max_concurrent_tasks`:
+    - Already in `planning_parameters.resource_limits`.
+    - For prototype, we can:
+      - Enforce per-task limits via resource managers.
+      - Optionally use `max_concurrent_tasks` as a soft check (warning if exceeded).
+
+- **Calendars**:
+  - Single project calendar (`AdvancedCalendar`).
+  - Hours per day and shifts per day derived from shift type.
+  - For prototype, we **do not** implement per-resource calendars.
+
+---
+
+Section 6 — File & Module Refactoring Plan
+------------------------------------------
+
+We keep the overall structure but introduce **generic abstractions** and **project-type profiles**.
+
+### 6.1 Modules to Generalize
+
+1. **`planning_engine/task_generator.py`**
+
+   - Generalize from `zone`/`floor` to `Location`.
+   - Replace `zones_floors` with a generic `location_units` list.
+   - Introduce a small `LocationModel` helper (could live in `planning_engine/floor_utils.py` or a new `spatial.py`).
+   - Generalize `_get_floors_for_scope` to `_get_secondary_indices_for_scope`.
+
+2. **`planning_engine/floor_utils.py`**
+
+   - Rename conceptually to **spatial_utils** (or keep name but generalize).
+   - Add:
+     - `LocationAxis`, `Location`, `LocationModel` classes.
+     - Helpers to:
+       - Generate location units from project config.
+       - Map indices to labels for different project types.
+
+3. **`services/project_manager.py`**
+
+   - Add `spatial_model` to `DEFAULT_PROJECT_STRUCTURE`.
+   - Add methods:
+     - `get_spatial_model(project_name)` → returns axes and units.
+     - `get_location_units(project_name)` → returns list of `Location`.
+   - Add `project_type` to `basic_info`.
+
+4. **`scheduling_pages/project_setup.py`**
+
+   - Add a **Project Type** selector in Basic Info.
+   - Add a new tab or extend “Zones & Floors” to “Spatial Model”:
+     - For BUILDING: keep current UI (zones & floors).
+     - For ROAD/BRIDGE: show appropriate fields (sections, lengths, segments).
+   - Internally, store in `project['spatial_model']`.
+
+5. **`scheduling_pages/zone_sequence_tab.py`**
+
+   - Rename conceptually to **location_sequence_tab** (file can stay for now).
+   - Replace “Zone” labels with “Location” labels depending on project type.
+   - Use `ProjectManager.get_location_units` to list available locations.
+
+6. **`utils/template_utils.py` & `scheduling_pages/template_manager.py`**
+
+   - When generating quantity templates:
+     - Use `ProjectManager.get_location_units` instead of `zone_floors`.
+     - For BUILDING, keep same columns (Zone, Floor).
+     - For ROAD/BRIDGE, adapt column names:
+       - For ROAD: `Section`, `ChainageIndex` (or still `Zone`/`Floor` but with different labels; for prototype we can keep `Zone`/`Floor` to avoid breaking too much, but document semantics).
+
+### 6.2 New Abstractions Needed
+
+- **LocationModel / SpatialModel** (in `planning_engine` or `defaults`):
+
+```python
+@dataclass
+class SpatialModel:
+    project_type: str
+    primary_axis_name: str
+    secondary_axis_name: str
+    primary_units: List[str]
+    secondary_ranges: Dict[str, Tuple[int, int]]  # per primary unit
+    segment_length_m: Optional[float] = None  # for roads
+```
+
+- **ProjectType profiles** (in `defaults/configs.py`):
+
+```python
+PROJECT_TYPE_PROFILES = {
+    "BUILDING": {...},
+    "ROAD": {...},
+    "BRIDGE": {...},
+}
+```
+
+Used to:
+
+- Pre-fill spatial model defaults.
+- Suggest discipline sets and flows.
+
+### 6.3 What Stays Unchanged (or Minimal Changes)
+
+- `planning_engine/scheduler.py` (AdvancedScheduler):
+  - Only minor adjustments to use `task.floor_label` and generic location fields.
+- `planning_engine/duration.py`:
+  - Already generic; no project-type assumptions.
+- `planning_engine/resources.py`:
+  - Already generic.
+- `planning_engine/CPM.py`:
+  - Already generic.
+- `reporting.py`:
+  - Only minor column naming adjustments (e.g., use `LocationLabel` instead of `FloorLabel` in future).
+
+### 6.4 What Becomes Project-Type-Agnostic
+
+- Task generation and dependency logic:
+  - No hard-coded “floor” semantics.
+  - All location-based logic goes through `SpatialModel`.
+
+- UI:
+  - Tabs remain, but labels adapt based on project type:
+    - “Zones & Floors” → “Spatial Model”.
+    - “Zone Sequence” → “Location Sequence”.
+
+---
+
+Section 7 — Prototype Scope Boundaries
+--------------------------------------
+
+To keep this a **professional prototype**, not a full product:
+
+### 7.1 What Must Remain Simplified
+
+- **Single project calendar**:
+  - No per-resource or per-location calendars.
+- **Single resource pool per project**:
+  - No resource hierarchies, no cost centers.
+- **Simple spatial models**:
+  - For roads: uniform segment length; no variable chainage lengths.
+  - For bridges: simple span/segment grid; no 3D geometry.
+
+- **Rule engine**:
+  - Simple discipline flows and offsets; no complex conditional logic.
+
+### 7.2 What Must NOT Be Over-Engineered
+
+- No database, no authentication, no multi-user features.
+- No BIM integration, no 3D models.
+- No full-blown constraint solver:
+  - Keep current greedy resource allocation with feasible window search.
+- No full earned value management system:
+  - Only basic S-curves and variance.
+
+### 7.3 Features Intentionally Excluded
+
+- Manual activity editing or drag-and-drop Gantt editing.
+- Multi-project portfolio optimization.
+- Cost optimization or cash-flow modeling beyond simple resource costs.
+- Detailed risk simulation (Monte Carlo, etc.).
+- Detailed weather simulation (only a simple factor).
+
+---
+
+Section 8 — Final Outcome
+-------------------------
+
+When these changes are implemented, the prototype will convincingly demonstrate:
+
+### 8.1 For Civil Engineers
+
+- A **planning compiler** that:
+  - Takes **project type**, **spatial breakdown**, **quantities**, **methods**, and **resources**.
+  - Automatically generates:
+    - Thousands of activities across locations (floors, segments, spans).
+    - Realistic dependencies based on discipline flows and spatial sequences.
+    - Resource-feasible schedules with CPM analysis.
+
+- Ability to switch between:
+  - A building with zones and floors.
+  - A road with sections and chainage segments.
+  - A bridge with spans and segments.
+
+Without changing the core engine.
+
+### 8.2 For Project Managers
+
+- A **configuration-driven alternative** to Primavera:
+  - No manual activity-by-activity creation.
+  - Clear configuration screens:
+    - Project & calendar.
+    - Spatial model.
+    - Disciplines & methods.
+    - Resources.
+    - Rules (flows, sequences).
+  - Outputs:
+    - Gantt charts.
+    - CPM reports.
+    - Resource usage.
+    - Weekly progress summaries.
+
+- Basic monitoring:
+  - Quantity-based progress import.
+  - Planned vs actual S-curves.
+  - Simple KPIs (completion %, delays, resource usage).
+
+### 8.3 For Technical Stakeholders
+
+- A clean, modular architecture:
+  - `ProjectManager` as single source of truth.
+  - `SpatialModel` abstraction decoupling project type from engine.
+  - `TaskGenerator` as a **compiler** from templates + spatial model + rules → tasks.
+  - `AdvancedScheduler` + `DurationCalculator` + `ResourceManagers` as a generic scheduling core.
+
+- Clear extension points:
+  - New project types can be added by defining:
+    - Spatial model profile.
+    - Discipline sets and flows.
+    - Default templates.
+
+- Demonstrates that **parameter-driven planning** can scale to 10,000+ activities and multiple civil domains, while remaining a Streamlit-based prototype with in-memory session state.
+
+This plan allows a senior engineer (or an AI) to evolve the current codebase into a generalized, parametric, resource-based civil planning system without breaking the core philosophy or over-engineering beyond prototype scope.

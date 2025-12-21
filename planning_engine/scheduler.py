@@ -4,7 +4,7 @@ from typing import List, Dict, Tuple, Optional, Set
 import logging
 import pandas as pd
 
-from defaults.domain_models import Task, WorkerResource, EquipmentResource
+from defaults.domain_models import Task, WorkerResource, EquipmentResource, TaskType
 from .resources import AdvancedResourceManager, EquipmentResourceManager
 from .calendar import AdvancedCalendar
 from .duration import DurationCalculator
@@ -21,7 +21,7 @@ class AdvancedScheduler:
     
     def __init__(self, tasks: List[Task], workers: Dict[str, WorkerResource],
                  equipment: Dict[str, EquipmentResource], calendar: AdvancedCalendar,
-                 duration_calc: DurationCalculator):
+                 duration_calc: DurationCalculator, acceleration: Dict[str, dict]):
         """
         Initialize scheduler with tasks and resources.
         """
@@ -31,8 +31,12 @@ class AdvancedScheduler:
         self.equipment = equipment
         self.calendar = calendar
         self.duration_calc = duration_calc
-        self.worker_manager = AdvancedResourceManager(workers)
-        self.equipment_manager = EquipmentResourceManager(equipment)
+        
+        # UPDATED: Use acceleration structure consistently
+        self.acceleration = acceleration
+        
+        self.worker_manager = AdvancedResourceManager(workers, acceleration)
+        self.equipment_manager = EquipmentResourceManager(equipment, acceleration)
 
     def _all_predecessors_scheduled(self, task: Task, schedule: Dict) -> bool:
         """Check if all predecessors are scheduled."""
@@ -58,19 +62,13 @@ class AdvancedScheduler:
         return max(pred_end_dates)
 
 
-    # Update the _get_task_duration method in AdvancedScheduler class:
-
     def _get_task_duration(self, task: Task, allocated_crews: Optional[int] = None, 
                       allocated_equipments: Optional[Dict] = None) -> int:
         """
         UPDATED: Get task duration based on duration calculation method.
-    
-        Priority:
-        1. Check task's duration_method and calculate accordingly
-        2. If duration_method is FIXED or QUANTITY_BASED, use task.base_duration or calculated
-        3. If RESOURCE_BASED, calculate using duration calculator
         """
         from defaults.domain_models import DurationMethod
+        
         # Get duration method
         duration_method = getattr(task, 'duration_method', DurationMethod.FIXED)
     
@@ -122,13 +120,13 @@ class AdvancedScheduler:
         """
         end_date = self.calendar.add_workdays(start_date, duration_days)
         
-        # Calculate possible allocations
+        # UPDATED: Use TaskType enum for comparisons
         possible_crews = None
-        if task.task_type in ("worker", "hybrid"):
+        if task.task_type in (TaskType.WORKER, TaskType.HYBRID):
             possible_crews = self.worker_manager.compute_allocation(task, start_date, end_date)
 
         possible_equip = {}
-        if task.task_type in ("equipment", "hybrid") and (task.min_equipment_needed or {}):
+        if task.task_type in (TaskType.EQUIPMENT, TaskType.HYBRID) and (task.min_equipment_needed or {}):
             possible_equip = self.equipment_manager.compute_allocation(task, start_date, end_date) or {}
 
         return possible_crews, possible_equip, end_date
@@ -138,14 +136,14 @@ class AdvancedScheduler:
         """Check if allocated resources meet minimum requirements."""
         min_crews = getattr(task, "min_crews_needed", max(1, task.min_crews_needed))
         
-        # Check worker feasibility
+        # UPDATED: Use TaskType enum for comparisons
         feasible_workers = True
-        if task.task_type in ("worker", "hybrid"):
+        if task.task_type in (TaskType.WORKER, TaskType.HYBRID):
             feasible_workers = (possible_crews is not None and possible_crews >= min_crews)
 
         # Check equipment feasibility
         feasible_equip = True
-        if task.task_type in ("equipment", "hybrid") and (task.min_equipment_needed or {}):
+        if task.task_type in (TaskType.EQUIPMENT, TaskType.HYBRID) and (task.min_equipment_needed or {}):
             for eq_key, min_req in task.min_equipment_needed.items():
                 eq_choices = eq_key if isinstance(eq_key, (tuple, list)) else (eq_key,)
                 allocated_total = sum(possible_equip.get(eq, 0) for eq in eq_choices)
@@ -242,10 +240,17 @@ class AdvancedScheduler:
             forward_attempts += 1
 
         if forward_attempts >= MAX_FORWARD_ATTEMPTS:
+            # UPDATED: Better error message
             raise RuntimeError(
                 f"Could not find resource window for task {task.id} ({task.name}) "
-                f"after {MAX_FORWARD_ATTEMPTS} attempts. Required: {task.min_crews_needed} crews, "
-                f"Equipment: {task.min_equipment_needed}"
+                f"after {MAX_FORWARD_ATTEMPTS} attempts.\n"
+                f"**Required resources:**\n"
+                f"  - Minimum crews: {task.min_crews_needed}\n"
+                f"  - Minimum equipment: {task.min_equipment_needed}\n\n"
+                f"**Suggestions:**\n"
+                f"1. Increase available workers/equipment in templates\n"
+                f"2. Reduce acceleration factors in Planning Parameters\n"
+                f"3. Check max crews/equipment per task limits"
             )
 
         return start_date, end_date, allocated_crews, allocated_equipments
@@ -264,11 +269,14 @@ class AdvancedScheduler:
         pred_count = {tid: len(self.task_map[tid].predecessors) for tid in self.task_map}
         ready = deque([tid for tid, cnt in pred_count.items() if cnt == 0])
 
-        # Validate task references early
+        # Validate task references early with better error messages
         for tid, task in self.task_map.items():
             for predecessor in task.predecessors:
                 if predecessor not in self.task_map:
-                    raise ValueError(f"Task {tid} references non-existent predecessor {predecessor}")
+                    raise ValueError(
+                        f"Task {tid} ({task.name}) references non-existent predecessor {predecessor}.\n"
+                        f"Please check task dependencies in your tasks template."
+                    )
 
         # UPDATED: Precompute nominal durations with duration method support
         duration_methods = {}
@@ -303,7 +311,11 @@ class AdvancedScheduler:
         while unscheduled:
             if not ready:
                 pending_tasks = ", ".join(sorted(unscheduled))
-                raise RuntimeError(f"No tasks ready but unscheduled remain: {pending_tasks}")
+                raise RuntimeError(
+                    f"No tasks ready but {len(unscheduled)} tasks remain unscheduled.\n"
+                    f"**Pending tasks:** {pending_tasks}\n\n"
+                    f"This indicates a circular dependency or missing predecessor."
+                )
 
             tid = ready.popleft()
             task = self.task_map[tid]
@@ -313,7 +325,11 @@ class AdvancedScheduler:
                 ready.append(tid)
                 attempts += 1
                 if attempts > MAX_SCHEDULING_ATTEMPTS:
-                    raise RuntimeError("Scheduler stuck waiting for predecessors.")
+                    raise RuntimeError(
+                        f"Scheduler stuck waiting for predecessors after {MAX_SCHEDULING_ATTEMPTS} attempts.\n"
+                        f"**Current task:** {task.id} ({task.name})\n"
+                        f"**Missing predecessors:** {[p for p in task.predecessors if p not in schedule]}"
+                    )
                 continue
 
             # Reset attempts counter on successful processing
@@ -333,13 +349,15 @@ class AdvancedScheduler:
                 task, start_date, schedule
             )
 
-            # Final dependency validation
+            # Final dependency validation with better error message
             for predecessor in task.predecessors:
                 pred_end = schedule[predecessor][1]
                 if start_date < pred_end:
                     raise RuntimeError(
-                        f"Dependency violation: Task {task.id} starts {start_date} "
-                        f"before predecessor {predecessor} ends {pred_end}"
+                        f"Dependency violation detected!\n"
+                        f"**Task:** {task.id} ({task.name}) scheduled to start at {start_date}\n"
+                        f"**Predecessor:** {predecessor} ends at {pred_end}\n"
+                        f"Task cannot start before its predecessor finishes."
                     )
 
             # Record schedule

@@ -1,0 +1,638 @@
+Below is a concrete, opinionated set of refactoring and design instructions, tailored to your current codebase and goals (beating Primavera P6 for civil engineers, as a professional prototype). They build on your friend’s review, but are more prescriptive and aligned with your actual code.
+
+I’ve grouped them into prioritized “tracks”. You can implement them incrementally.
+
+---
+
+## Track 1 – Unify configuration schema and fix engine integration
+
+### 1.1. Define a single canonical project config schema
+
+Decide that the **canonical configuration** for the planning engine is:
+
+```python
+EngineConfig = {
+    "calendar": {              # from project['calendar_settings']
+        "workweek": [...],
+        "holidays": [...],
+        "holiday_periods": [...],
+        "work_hours_per_day": int,
+        "shift_hours": {...}
+    },
+    "planning_parameters": {   # from project['planning_parameters']
+        "acceleration_factors": {discipline: {"factor": float, "max_crews": int, ...}},
+        "resource_limits": {...},
+        "quality_gates": {...}
+    },
+    "advanced_settings": {     # from project['advanced_settings']
+        "shift_type": str,
+        "shift_multipliers": {...},
+        "weather_consideration": bool,
+        "risk_buffer_days": int
+    },
+    "zone_floors": {...},              # from project['zone_floors']
+    "zone_sequence": {...},            # from project['zone_sequence']
+    "zone_discipline_exclusions": {...},  # from project['zone_discipline_exclusions']
+    "basement_levels": int             # optional, default 1
+}
+```
+
+**Instructions:**
+
+1. In `ProjectManager.get_active_project_config()`:
+
+   - Return exactly this structure:
+
+   ```python
+   @staticmethod
+   def get_active_project_config() -> Dict[str, Any]:
+       project = ProjectManager.get_or_create_active_project()
+       return {
+           "calendar": project.get("calendar_settings", {}),
+           "planning_parameters": project.get("planning_parameters", {}),
+           "advanced_settings": project.get("advanced_settings", {}),
+           "zone_floors": project.get("zone_floors", {}),
+           "zone_sequence": project.get("zone_sequence", {}),
+           "zone_discipline_exclusions": project.get("zone_discipline_exclusions", {}),
+           "basement_levels": project.get("basement_levels", 1),
+       }
+   ```
+
+   - Do **not** return top‑level `acceleration` or `advanced` keys anymore.
+
+2. In `run_schedule()` (`scheduling_pages/generate_schedule.py`):
+
+   - Replace all ad‑hoc key access with the canonical schema:
+
+   ```python
+   calendar_config = project_config.get("calendar", {})
+   planning_params = project_config.get("planning_parameters", {})
+   advanced_config = project_config.get("advanced_settings", {})
+
+   workweek = calendar_config.get("workweek", [0,1,2,3,4,5])
+   holidays = calendar_config.get("holidays", [])
+   holiday_periods = calendar_config.get("holiday_periods", [])
+
+   shift_type = advanced_config.get("shift_type", "Day Only")
+   shift_multipliers = advanced_config.get("shift_multipliers", {})
+   shift_factor = shift_multipliers.get(shift_type, 1.0)
+
+   zone_floors = project_config.get("zone_floors", {})
+   zone_sequence = project_config.get("zone_sequence", {})
+   zone_discipline_exclusions = project_config.get("zone_discipline_exclusions", {})
+   basement_levels = project_config.get("basement_levels", 1)
+
+   acceleration_cfg = planning_params.get("acceleration_factors", {})
+   resource_limits = planning_params.get("resource_limits", {})
+   ```
+
+   - Pass `acceleration_cfg` consistently to:
+     - `DurationCalculator(acceleration_factors=acceleration_cfg, ...)`
+     - `AdvancedScheduler(..., acceleration=acceleration_cfg)`.
+
+3. Fix the **typo in planning parameters**:
+
+   In `render_planning_parameters_tab` you save:
+
+   ```python
+   'acceleratio_factors': acceleration_factors,
+   ```
+
+   This must be:
+
+   ```python
+   'acceleration_factors': acceleration_factors,
+   ```
+
+   Otherwise `planning_parameters['acceleration_factors']` is always empty.
+
+---
+
+### 1.2. Fix `AdvancedCalendar` constructor mismatch
+
+Currently `run_schedule()` calls:
+
+```python
+calendar = AdvancedCalendar(
+    start_date=start_date,
+    holidays=holidays,
+    workweek=workweek,
+    holiday_periods=holiday_periods,
+    hours_per_day=hours_per_day,
+    shifts_per_day=shifts_per_day
+)
+```
+
+But `AdvancedCalendar.__init__` does not accept `hours_per_day` or `shifts_per_day`.
+
+**Instructions:**
+
+Pick one of these options (for now, simplest is enough):
+
+**Option A (recommended for prototype):**
+
+- Remove `hours_per_day` and `shifts_per_day` from the constructor call:
+
+  ```python
+  calendar = AdvancedCalendar(
+      start_date=start_date,
+      holidays=holidays,
+      workweek=workweek,
+      holiday_periods=holiday_periods
+  )
+  ```
+
+- Keep hours/shifts only in `DurationCalculator` and resources.
+
+**Option B (if you want calendar to know hours/shifts):**
+
+- Extend `AdvancedCalendar.__init__`:
+
+  ```python
+  def __init__(self, start_date: pd.Timestamp, holidays=None,
+               workweek=None, holiday_periods=None,
+               hours_per_day: float = 8.0,
+               shifts_per_day: float = 1.0):
+      self.current_date = pd.to_datetime(start_date)
+      self.workweek = workweek or [0,1,2,3,4]
+      self.hours_per_day = hours_per_day
+      self.shifts_per_day = shifts_per_day
+      ...
+  ```
+
+- Then keep the call as is.
+
+Either way, remove the current mismatch to avoid runtime `TypeError`.
+
+---
+
+### 1.3. Normalize acceleration structure
+
+Right now:
+
+- `defaults/configs.acceleration` is a dict of dicts.
+- `planning_parameters['acceleration_factors']` is intended to hold similar data.
+- `DurationCalculator` expects `acceleration_factors[discipline]` to be a **float**.
+- `AdvancedResourceManager` and `EquipmentResourceManager` expect a **dict** with `.get("factor")`.
+
+**Instructions:**
+
+Decide on this convention:
+
+- `planning_parameters['acceleration_factors']` is:
+
+  ```python
+  {
+      "Terrassement": {"factor": 3.0, "max_crews": 5, ...},
+      "GrosŒuvre": {"factor": 1.5, "max_crews": 3, ...},
+      ...
+  }
+  ```
+
+- For **duration** you use only the `factor`:
+
+  ```python
+  acc_cfg = planning_params.get("acceleration_factors", {})
+  # In DurationCalculator.__init__:
+  self.acceleration_factors = {
+      disc: (cfg.get("factor", 1.0) if isinstance(cfg, dict) else float(cfg))
+      for disc, cfg in (acceleration_factors or {}).items()
+  }
+  ```
+
+- For **resource managers**, you pass the full dict and always treat it as dict:
+
+  ```python
+  acc = self.acceleration.get(task.discipline, {})
+  factor = acc.get("factor", 1.0)
+  max_multiplier = acc.get("max_multiplier", 3.0)
+  ```
+
+- Never pass a bare float into `AdvancedResourceManager` / `EquipmentResourceManager`.
+
+Also, in `ProjectManager.create_project`, when you copy from `defaults.configs.acceleration`, keep the dicts as is:
+
+```python
+from defaults.configs import acceleration as default_accel
+project['planning_parameters']['acceleration_factors'] = {
+    disc: cfg for disc, cfg in default_accel.items() if disc != 'default'
+}
+```
+
+---
+
+## Track 2 – Normalize domain types and remove subtle bugs
+
+### 2.1. TaskType and comparisons
+
+You already define `TaskType` as an Enum and use it in `BaseTask` and `Task`.
+
+But some code compares to strings:
+
+- In `AdvancedResourceManager.compute_allocation`:
+
+  ```python
+  if task.task_type == "equipment":
+      return 0
+  ```
+
+- In `AdvancedScheduler._allocate_resources_for_window`:
+
+  ```python
+  if task.task_type in ("worker", "hybrid"):
+      ...
+  ```
+
+These will fail when `task.task_type` is a `TaskType` enum.
+
+**Instructions:**
+
+1. Ensure `TaskGenerator._create_tasks_from_combinations` always sets `task_type` as Enum:
+
+   ```python
+   task_type = ProjectManager.normalize_task_type(base_task.task_type)
+   ...
+   Task(..., task_type=task_type, ...)
+   ```
+
+2. Replace all string comparisons with Enum comparisons:
+
+   - In `AdvancedResourceManager`:
+
+     ```python
+     from defaults.domain_models import TaskType
+
+     if task.task_type == TaskType.EQUIPMENT:
+         return 0
+     ```
+
+   - In `AdvancedScheduler._allocate_resources_for_window`:
+
+     ```python
+     if task.task_type in (TaskType.WORKER, TaskType.HYBRID):
+         ...
+     if task.task_type in (TaskType.EQUIPMENT, TaskType.HYBRID) and task.min_equipment_needed:
+         ...
+     ```
+
+   - In `DurationCalculator.calculate_duration`:
+
+     ```python
+     if task.task_type == TaskType.WORKER:
+         ...
+     elif task.task_type == TaskType.EQUIPMENT:
+         ...
+     elif task.task_type == TaskType.HYBRID:
+         ...
+     ```
+
+3. Optionally add a small helper in `ProjectManager`:
+
+   ```python
+   @staticmethod
+   def is_worker_task(task) -> bool:
+       return getattr(task, "task_type", None) == TaskType.WORKER
+   ```
+
+   and use it where appropriate.
+
+---
+
+### 2.2. Max crews / max equipment handling
+
+You already model:
+
+- `WorkerResource.max_crews: Dict[str, int]` (per task).
+- `EquipmentResource.max_equipment: Dict[str, int]` (per task).
+
+But some code treats them as scalar ints.
+
+**Instructions:**
+
+1. In `AdvancedResourceManager.compute_allocation`:
+
+   Replace the current block:
+
+   ```python
+   res_max_value = getattr(res, "max_crews", None)
+   if res_max_value is None:
+       res_max_value = 25
+
+   if isinstance(res_max_value, dict):
+       task_id = getattr(task, 'id', None)
+       if task_id and task_id in res_max_value:
+           task_max = res_max_value[task_id]
+           candidate = min(candidate, int(task_max))
+   elif res_max_value is not None:
+       if res_max_value > 0:
+           candidate = min(candidate, int(res_max_value))
+   ```
+
+   with a simpler, explicit version:
+
+   ```python
+   task_id = getattr(task, "base_id", None) or getattr(task, "id", None)
+   max_crews_map = getattr(res, "max_crews", {}) or {}
+   if isinstance(max_crews_map, dict) and task_id in max_crews_map:
+       candidate = min(candidate, int(max_crews_map[task_id]))
+   # else: no per-task cap; you may optionally apply a global cap from acceleration config
+   ```
+
+2. In `EquipmentResourceManager._analyze_equipment_availability`:
+
+   Replace the mixed handling of `max_equipment` with:
+
+   ```python
+   max_equipment_map = getattr(eq_res, "max_equipment", {}) or {}
+   task_id = getattr(task, "base_id", None) or getattr(task, "id", None)
+   if isinstance(max_equipment_map, dict) and task_id in max_equipment_map:
+       max_per_task = int(max_equipment_map[task_id])
+   else:
+       max_per_task = total_count  # no specific cap
+   ```
+
+This keeps semantics clear and avoids weird type branches.
+
+---
+
+### 2.3. DurationCalculator acceleration usage
+
+Currently:
+
+```python
+acceleration = self.acceleration_factors.get(task.discipline, self.default_acceleration)
+duration /= acceleration
+```
+
+After normalizing `self.acceleration_factors` to floats (see Track 1.3), this is fine.
+
+Just ensure you **never** pass the raw dict into `DurationCalculator` without converting to floats.
+
+---
+
+## Track 3 – Simplify where it doesn’t add visible value (for now)
+
+You already have advanced features (weather, complexity, learning curve, cost‑aware equipment allocation). Keep them in code, but:
+
+### 3.1. Hide advanced knobs in UI
+
+1. In `render_advanced_settings_tab`:
+
+   - Keep `shift_type`, `risk_buffer_days`.
+   - Move `weather_consideration` into an “Advanced (optional)” expander:
+
+   ```python
+   with st.expander("Advanced risk & weather (optional)", expanded=False):
+       weather_consideration = st.checkbox(...)
+       risk_buffer_days = st.number_input(...)
+   ```
+
+2. Do **not** expose complexity or learning curve in templates for now (they are already in defaults; that’s enough).
+
+3. In `Project Setup` tabs, clearly label advanced sections as such (e.g., “Advanced – rarely changed”).
+
+---
+
+### 3.2. Optionally simplify equipment allocation
+
+If you want to reduce complexity without deleting code:
+
+- Add a simple mode in `EquipmentResourceManager.compute_allocation`:
+
+  ```python
+  def compute_allocation(self, task, start, end, mode: str = "simple"):
+      if mode == "simple":
+          # For each eq_key, just pick the first available equipment type
+          # and allocate min(required, available, max_per_task)
+          ...
+      else:
+          # current advanced logic
+          ...
+  ```
+
+- For the prototype, call it with `mode="simple"` from `AdvancedScheduler`.
+
+This keeps the advanced logic for future use but reduces risk now.
+
+---
+
+## Track 4 – Strengthen the core pipeline and data contracts
+
+### 4.1. Define a canonical schedule DataFrame schema
+
+Decide that **everywhere** (reporting, monitoring, Gantt) the schedule DataFrame has at least:
+
+```text
+TaskID, TaskName, Discipline, Sub_Discipline, Zone, Floor,
+Start, End, DurationDays, Critical
+```
+
+You already produce something close in `BasicReporter._convert_schedule_to_dataframe`.
+
+**Instructions:**
+
+1. In `BasicReporter._convert_schedule_to_dataframe`, add `DurationDays` and `Critical`:
+
+   ```python
+   rows.append({
+       "TaskID": task.id,
+       "TaskName": task.name,
+       "Discipline": task.discipline,
+       "Sub_Discipline": task.sub_discipline,
+       "Zone": getattr(task, 'zone', 'Unknown'),
+       "Floor": getattr(task, 'floor', 0),
+       "Start": pd.to_datetime(start_date),
+       "End": pd.to_datetime(end_date),
+       "DurationDays": max(1, (pd.to_datetime(end_date) - pd.to_datetime(start_date)).days),
+       "Critical": getattr(task, "is_critical", False),
+       ...
+   })
+   ```
+
+2. In `ScheduleGenerator.generate_schedule()`:
+
+   - After `reporter.export_all()`, you already have `schedule_df = reporter.schedule_df`.
+   - Do **not** rename columns to `task_id` etc.; keep the canonical names.
+   - Store:
+
+   ```python
+   SessionStateManager.set('schedule_dataframe', schedule_df)
+   ```
+
+3. In `reporting.generate_interactive_gantt`, you already expect `TaskID`, `Discipline`, `Start`, `End`. That matches.
+
+4. Update monitoring pages to use `schedule_dataframe` instead of the old `generated_schedule` dict.
+
+---
+
+### 4.2. Fix `BasicReporter.export_all()` Gantt call
+
+Currently:
+
+```python
+gantt_html_path = os.path.join(folder, "interactive_gantt.html")
+generate_interactive_gantt(self.schedule, gantt_html_path)
+```
+
+But `generate_interactive_gantt` expects a DataFrame, not a dict.
+
+**Instructions:**
+
+Change to:
+
+```python
+gantt_html_path = os.path.join(folder, "interactive_gantt.html")
+generate_interactive_gantt(self.schedule_df, gantt_html_path)
+```
+
+This aligns with the rest of the pipeline.
+
+---
+
+### 4.3. Wire quantity/template compatibility validation
+
+You already have `TemplateValidator.validate_quantity_template_compatibility`, but it’s not used in the main flow.
+
+**Instructions:**
+
+In `ScheduleGenerator.validate_template_files()` (after validating quantity_df):
+
+- Add:
+
+```python
+zone_floors = ProjectManager.get_or_create_active_project().get("zone_floors", {})
+tasks_df = SessionStateManager.get('uploaded_tasks')
+
+if tasks_df is not None and not tasks_df.empty and zone_floors:
+    ok, compat_result = TemplateValidator.validate_quantity_template_compatibility(
+        quantity_df, tasks_df, zone_floors
+    )
+    validation_results['quantity_compatibility'] = compat_result
+    if not ok:
+        all_valid = False
+        SessionStateManager.set('quantity_compatibility_result', compat_result)
+```
+
+- Extend `ScheduleGenerator.display_validation_results()` to show these compatibility issues (missing tasks, zones, floors).
+
+This will catch many real‑world mistakes early.
+
+---
+
+## Track 5 – Clarify disciplines vs location and floor scope
+
+You already have a powerful `FloorScope` model and disciplines like `"Façade"`, `"Toiture"`, `"Sousol"`.
+
+### 5.1. Treat disciplines as “work packages”
+
+For now, don’t change the data; just **document** the semantics:
+
+- In template documentation (or a help expander in `template_manager` tasks tab), explain:
+
+  - “Discipline” = high‑level work package (e.g., Préliminaires, Terrassement, GrosŒuvre, SecondŒuvre, Façade, Toiture, Sousol).
+  - “Sub_discipline” = trade or sub‑package (e.g., StructureBéton, Revêtements, Étanchéité).
+
+This avoids confusion about “Sousol” being a location vs a trade.
+
+### 5.2. De‑emphasize `repeat_on_floor` in favor of `floor_scope`
+
+In `TaskGenerator._create_basetask_from_row` you already parse `floor_scope` and `repeat_on_floor`.
+
+**Instructions:**
+
+1. In `generate_task_combinations`, treat `floor_scope` as primary:
+
+   - Keep the current logic, but consider `repeat_on_floor` only as a legacy override:
+
+   ```python
+   floor_scope = getattr(base_task, "floor_scope", FloorScope.ALL)
+   if isinstance(floor_scope, str):
+       ...
+   # If floor_scope is ALL but repeat_on_floor is False, treat as GROUND_ONLY
+   repeat_on_floor = getattr(base_task, "repeat_on_floor", True)
+   if floor_scope == FloorScope.ALL and not repeat_on_floor:
+       floor_scope = FloorScope.GROUND_ONLY
+   ```
+
+   (You already do this; just keep it and document it.)
+
+2. In the tasks template instructions (Excel “Instructions” sheet or Streamlit help), explain only 3–4 patterns:
+
+   - Structural cycle: `floor_scope=all`.
+   - Roof: `floor_scope=rooftop_only`.
+   - Basement: `floor_scope=multi_basement` with `basement_levels`.
+   - Façade: `floor_scope=none` (no floor dimension).
+
+3. Add simple consistency checks (optional but useful):
+
+   - After generating combinations, log warnings if:
+
+     - `floor_scope=ROOFTOP_ONLY` but `max_floor == 0`.
+     - `floor_scope=BASEMENT` or `MULTI_BASEMENT` but no negative floors are generated.
+
+---
+
+## Track 6 – Session vs project data: simplify for prototype
+
+Right now:
+
+- Templates and schedule results live in `SessionStateManager`.
+- `ProjectManager.project_data['templates']` and `['schedules']` exist but are unused.
+
+For this prototype, **do not try to persist templates per project**; it adds complexity without visible benefit.
+
+**Instructions:**
+
+1. In `ProjectManager.DEFAULT_PROJECT_STRUCTURE`, either:
+
+   - Remove `project_data['templates']` and `project_data['schedules']`, or
+   - Leave them but ignore them completely (no code should read/write them).
+
+2. Make it explicit in comments:
+
+   ```python
+   # NOTE: For this prototype, templates and schedules are stored only in SessionStateManager.
+   # project_data['templates'] and ['schedules'] are reserved for future persistence.
+   ```
+
+3. Keep `SessionStateManager` as the single place for:
+
+   - `uploaded_tasks`, `uploaded_workers`, `uploaded_equipment`, `uploaded_quantity`.
+   - `schedule_dataframe`, `output_folder`, `schedule_generated`.
+
+This reduces mental load and avoids subtle duplication bugs.
+
+---
+
+## Track 7 – Monitoring pages alignment (optional but recommended)
+
+Your monitoring pages are still using old keys and schemas.
+
+**Instructions:**
+
+1. Replace `progress_monitoring_page` and `performance_dashboard_page` with functions that:
+
+   - Use `SessionStateManager.get('schedule_dataframe')` as the baseline.
+   - Expect a simple progress CSV: `TaskID, Date, PercentComplete`.
+
+2. Use `MonitoringReporter` with the canonical schedule DataFrame.
+
+3. Remove references to `st.session_state.generated_schedule` as a dict.
+
+This will make the monitoring prototype consistent with the new engine.
+
+---
+
+## Implementation order (suggested)
+
+1. **Track 1 & 2**: config schema, calendar fix, acceleration normalization, TaskType comparisons.  
+2. **Track 4.1 & 4.2**: canonical schedule DataFrame + Gantt fix.  
+3. **Track 3**: hide advanced knobs, optionally simplify equipment allocation.  
+4. **Track 5**: clarify disciplines vs location, floor scope documentation.  
+5. **Track 6**: simplify session vs project data.  
+6. **Track 7**: align monitoring pages.
+
+If you want, I can next:
+
+- Draft concrete code patches for a specific file (e.g., `ProjectManager.get_active_project_config` + `run_schedule`), or
+- Propose a minimal “happy path” user flow and adjust the UI text accordingly.

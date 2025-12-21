@@ -76,12 +76,10 @@ class ConstructionApp:
             SessionStateManager.set('current_page', "project_setup")
             return "project_setup"
 
-
     def _route_pages(self):
         page = SessionStateManager.get('current_page', "project_setup")
     
-
-            # Check if project is required
+        # Check if project is required
         project_required_pages = ["generate_schedule", "project_setup"]
     
         # For generate_schedule, check if templates are loaded
@@ -99,7 +97,6 @@ class ConstructionApp:
             if not zone_floors and page != "project_setup":
                 st.warning("⚠️ Please configure zones in Project Setup first")
                 SessionStateManager.set('current_page', "project_setup")
-
 
         # Route to page
         page_handlers = {
@@ -156,7 +153,6 @@ class ConstructionApp:
         except Exception as e:
             ErrorHandler.handle_error(e, "performance dashboard")
     
-    # In app.py, update the _display_debug_info method:
     def _display_debug_info(self):
         """Display debug information"""
         if st.sidebar.checkbox("Debug Mode", False):
@@ -225,7 +221,22 @@ class ConstructionApp:
         """Main app execution loop"""
         try:
             st.title("🏗️ Construction Project Planner - Prototype")
-            st.info("Static prototype using session state for data storage.")
+            
+            # UPDATED: Add Quick Start guide
+            with st.expander("🚀 Quick Start Guide", expanded=True):
+                st.markdown("""
+                **Get Started in 5 Simple Steps:**
+                
+                1. **📄 Project Setup** → Create project, define zones & floors, set start date
+                2. **📂 Template Manager** → Download default templates or upload your own
+                3. **📊 Quantity Template** → Generate from Template Manager, fill quantities
+                4. **📤 Upload Templates** → Upload all four required files
+                5. **🎯 Generate Schedule** → Create optimized construction schedule
+                
+                **Workflow:** Project Setup → Template Manager → Generate Schedule
+                """)
+            
+            st.info("Professional prototype using session state for data storage.")
             
             # Ensure session is initialized
             SessionStateManager.initialize()

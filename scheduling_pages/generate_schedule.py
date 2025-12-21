@@ -14,13 +14,14 @@ from planning_engine.scheduler import AdvancedScheduler
 from planning_engine.duration import DurationCalculator
 from planning_engine.calendar import AdvancedCalendar
 from planning_engine.task_generator import TaskGenerator, dataframe_to_basetasks
-from defaults.domain_models import BaseTask
 from reporting import generate_interactive_gantt, BasicReporter
 from services.session_state_manager import SessionStateManager
 from services.project_manager import ProjectManager
 from utils.validation import TemplateValidator, display_validation_results
 from utils.file_utils import FileHandler
+from services.template_service import TemplateService
 from .zone_sequence_tab import render_zone_sequence_editor
+
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(
@@ -37,73 +38,181 @@ def run_schedule(zone_floors: Dict, quantity_matrix: Dict, start_date: pd.Timest
                  workers_dict: Dict, equipment_dict: Dict,
                  zone_sequence: Optional[Dict] = None,
                  project_config: Optional[Dict] = None) -> Tuple[Dict, str, pd.DataFrame]:
-    """Run scheduling with all inputs - Uses centralized utilities"""
+    """Run scheduling with productivity units and floor-scope support"""
     
-    # Get base tasks from uploaded file using FileHandler
+    # Get base tasks
     uploaded_tasks = SessionStateManager.get('uploaded_tasks')
     if uploaded_tasks is None or uploaded_tasks.empty:
-        raise ValueError("No tasks data available. Please upload tasks template.")
+        raise ValueError("No tasks data available.")
     
-    # Use centralized converter
     base_tasks = dataframe_to_basetasks(uploaded_tasks)
-    
     if not base_tasks:
-        raise ValueError("No valid tasks found in uploaded template.")
+        raise ValueError("No valid tasks found.")
     
     # Get project configuration
     if not project_config:
         project_config = ProjectManager.get_active_project_config()
     
-    # Generate tasks with project configuration
+    # UPDATED: Use new config schema as per instructions
+    calendar_config = project_config.get('calendar_settings', {})
+    planning_params = project_config.get('planning_parameters', {})
+    advanced_config = project_config.get('advanced_settings', {})
+
+    workweek = calendar_config.get('workweek', [0, 1, 2, 3, 4, 5])
+    holidays = calendar_config.get('holidays', [])
+    holiday_periods = calendar_config.get('holiday_periods', [])
+
+    # Get shift configuration for productivity units
+    shift_type = advanced_config.get('shift_type', 'Day Only')
+    shift_multipliers = advanced_config.get('shift_multipliers', {})
+    shift_factor = shift_multipliers.get(shift_type, 1.0)
+    
+    # Derive hours and shifts per day from shift type
+    if shift_type == "Day Only":
+        hours_per_day = 8.0
+        shifts_per_day = 1.0
+    elif shift_type == "Day & Night":
+        hours_per_day = 16.0
+        shifts_per_day = 2.0
+    else:  # "Three Shifts"
+        hours_per_day = 24.0
+        shifts_per_day = 3.0
+    
+    # Get acceleration factors from planning parameters
+    acceleration_factors = planning_params.get('acceleration_factors', {})
+    
+    # Get basement levels from advanced settings
+    basement_levels = advanced_config.get('basement_levels', 1)
+    
+    # Get zone discipline exclusions
+    zone_discipline_exclusions = project_config.get('zone_discipline_exclusions', {})
+    
+    # Propagate calendar configuration to resources
+    for w in workers_dict.values():
+        if not hasattr(w, 'hours_per_day'):
+            w.hours_per_day = hours_per_day
+        if not hasattr(w, 'shifts_per_day'):
+            w.shifts_per_day = shifts_per_day
+    
+    for e in equipment_dict.values():
+        if not hasattr(e, 'hours_per_day'):
+            e.hours_per_day = hours_per_day
+        if not hasattr(e, 'shifts_per_day'):
+            e.shifts_per_day = shifts_per_day
+    
+    # Generate tasks with floor-scope support
     tasks = TaskGenerator.generate_tasks(
         base_tasks, 
         zone_floors, 
         discipline_zone_cfg=zone_sequence,
+        zone_discipline_exclusions=zone_discipline_exclusions,
         quantity_matrix=quantity_matrix,
-        project_config=project_config
+        project_config=project_config,
+        basement_levels=basement_levels
     )
     
     if not tasks:
-        raise ValueError("No tasks generated. Check zone configuration.")
+        raise ValueError("No tasks generated.")
     
-    # Create calendar from project configuration
-    calendar_config = project_config.get('calendar', {})
-    workweek = calendar_config.get('workweek', [0, 1, 2, 3, 4, 5])  # Mon-Sat
-    
+    # Create calendar
     calendar = AdvancedCalendar(
-        start_date=start_date, 
-        holidays=calendar_config.get('holidays', []),
-        workweek=workweek
+        start_date=start_date,
+        holidays=holidays,
+        workweek=workweek,
+        holiday_periods=holiday_periods,
+        hours_per_day=hours_per_day,
+        shifts_per_day=shifts_per_day
     )
-    shift_type= project_config.get('shift_type')
-    shift_factor=project_config.get('shift_multipliers').get(shift_type)
-    # Create duration calculator with project configuration
+    
+    # Create duration calculator with productivity unit support
     duration_calc = DurationCalculator(
         workers_dict, 
         equipment_dict, 
         quantity_matrix,
-        acceleration_factors=project_config.get('acceleration', {}),
+        acceleration_factors=acceleration_factors,
         shift_factor=shift_factor,
-        project_config=project_config
-    )  
+        project_config=project_config,
+        calendar_hours_per_day=hours_per_day,
+        calendar_shifts_per_day=shifts_per_day
+    )
     
-    # Create scheduler
+    # Create scheduler - UPDATED: Pass acceleration_factors consistently
     scheduler = AdvancedScheduler(
         tasks, 
         workers_dict, 
         equipment_dict, 
         calendar, 
-        duration_calc
+        duration_calc,
+        acceleration_factors
     )
     
-    # Generate schedule
-    schedule = scheduler.generate()
+    # Generate schedule with improved error handling
+    try:
+        schedule = scheduler.generate()
+    except RuntimeError as e:
+        error_msg = str(e)
+        if "resource window" in error_msg:
+            # Extract task info from error message
+            raise RuntimeError(
+                f"❌ Resource allocation failed: {error_msg}\n\n"
+                "💡 Suggestions:\n"
+                "1. Increase available workers/equipment\n"
+                "2. Relax acceleration factors\n"
+                "3. Check max crews/equipment limits in Planning Parameters"
+            )
+        elif "Dependency violation" in error_msg or "predecessor" in error_msg:
+            raise RuntimeError(
+                f"❌ Dependency issue: {error_msg}\n\n"
+                "💡 Check task dependencies in your tasks template"
+            )
+        else:
+            raise RuntimeError(f"❌ Scheduling error: {error_msg}")
     
-    # Generate reports
+    # Generate reports with floor labels
     reporter = BasicReporter(tasks, schedule, scheduler.worker_manager, 
                            scheduler.equipment_manager, calendar)
     output_folder = reporter.export_all()
+    
+    # Get the standardized schedule DataFrame
     schedule_df = reporter.schedule_df
+    
+    # Ensure canonical schema as per instructions
+    if not schedule_df.empty:
+        # Rename columns to canonical schema
+        schedule_df = schedule_df.rename(columns={
+            'task_id': 'TaskID',
+            'task_name': 'TaskName',
+            'discipline': 'Discipline',
+            'sub_discipline': 'Sub_Discipline',
+            'zone': 'Zone',
+            'floor': 'Floor',
+            'start': 'Start',
+            'end': 'End',
+            'duration_days': 'DurationDays',
+            'resource_type': 'ResourceType',
+            'task_type': 'TaskType',
+            'critical': 'Critical'
+        })
+        
+        # Ensure all required columns exist
+        required_columns = [
+            'TaskID', 'TaskName', 'Discipline', 'Sub_Discipline', 'Zone', 'Floor',
+            'Start', 'End', 'DurationDays', 'ResourceType', 'TaskType', 'Critical'
+        ]
+        
+        for col in required_columns:
+            if col not in schedule_df.columns:
+                if col == 'Critical':
+                    schedule_df[col] = False
+                else:
+                    schedule_df[col] = ''
+    
+    # Add floor labels to schedule
+    if not schedule_df.empty and 'Floor' in schedule_df.columns:
+        max_floors = max(zone_floors.values())
+        schedule_df['FloorLabel'] = schedule_df['Floor'].apply(
+            lambda x: TaskGenerator._get_floor_label(x, max_floors)
+        )
     
     return schedule, output_folder, schedule_df
 
@@ -285,11 +394,46 @@ class ScheduleGenerator:
             # ------------------
             status_text.subheader("📊 Parsing Uploaded Data...")
             
-            # Parse quantity matrix using FileHandler
+            # Get uploaded data
             quantity_df = SessionStateManager.get('uploaded_quantity')
+            tasks_df = SessionStateManager.get('uploaded_tasks')
+            workers_df = SessionStateManager.get('uploaded_workers')
+            equipment_df = SessionStateManager.get('uploaded_equipment')
+            
             if quantity_df is None or quantity_df.empty:
                 st.error("❌ No quantity data available")
+                return False 
+            
+            # UPDATED: Validate quantity template compatibility
+            status_text.subheader("🔗 Validating Quantity Template Compatibility...")
+            is_compatible, compat_result = TemplateValidator.validate_quantity_template_compatibility(
+                quantity_df, 
+                tasks_df, 
+                zone_floors
+            )
+            
+            if not is_compatible:
+                st.error("❌ Quantity template compatibility check failed!")
+                
+                with st.expander("View compatibility issues", expanded=True):
+                    if compat_result.get('missing_tasks'):
+                        st.error(f"**Missing tasks in quantity template:** {', '.join(compat_result['missing_tasks'][:5])}")
+                        if len(compat_result['missing_tasks']) > 5:
+                            st.caption(f"... and {len(compat_result['missing_tasks']) - 5} more")
+                    
+                    if compat_result.get('missing_zones'):
+                        st.error(f"**Zones in quantity template not configured in project:** {', '.join(compat_result['missing_zones'])}")
+                    
+                    if compat_result.get('missing_floors'):
+                        st.error(f"**Floors in quantity template exceed project configuration:** {', '.join(compat_result['missing_floors'][:3])}")
+                
+                st.info("💡 **Suggestions:**")
+                st.info("1. Regenerate quantity template from Template Manager")
+                st.info("2. Check that all zones in quantity template match Project Setup")
+                st.info("3. Ensure floor numbers don't exceed configured maximum")
                 return False
+            
+            st.success(f"✅ Quantity template compatible: {compat_result.get('task_count', 0)} tasks across {compat_result.get('row_count', 0)} rows")
             
             # Convert to quantity matrix format
             quantity_matrix = {}
@@ -315,13 +459,11 @@ class ScheduleGenerator:
                 return False
             
             # Parse workers using FileHandler
-            workers_df = SessionStateManager.get('uploaded_workers')
             if workers_df is None or workers_df.empty:
                 st.error("❌ No workers data available")
                 return False
             
             # Parse equipment using FileHandler
-            equipment_df = SessionStateManager.get('uploaded_equipment')
             if equipment_df is None or equipment_df.empty:
                 st.error("❌ No equipment data available")
                 return False
@@ -353,7 +495,7 @@ class ScheduleGenerator:
             progress_bar.progress(70)
 
             # ------------------
-            # Step 5: Run schedule
+            # Step 5: Run schedule with improved error handling
             # ------------------
             status_text.subheader("⚙️ Generating Schedule...")
             
@@ -380,32 +522,29 @@ class ScheduleGenerator:
                         hourly_rate=float(row.get('HourlyRate', 0.0))
                     )
             
-            schedule, output_folder, schedule_df = run_schedule(
-                zone_floors, 
-                quantity_matrix, 
-                start_date,
-                workers_dict, 
-                equipment_dict,
-                zone_sequence=zone_sequence,
-                project_config=project_config
-            )
+            try:
+                schedule, output_folder, schedule_df = run_schedule(
+                    zone_floors, 
+                    quantity_matrix, 
+                    start_date,
+                    workers_dict, 
+                    equipment_dict,
+                    zone_sequence=zone_sequence,
+                    project_config=project_config
+                )
+            except Exception as e:
+                logger.exception("Schedule generation error")
+                st.error(f"❌ Schedule generation failed: {str(e)}")
+                return False
             
             progress_bar.progress(90)
 
             # ------------------
-            # Step 6: Save results
+            # Step 6: Save results with unified schema
             # ------------------
             status_text.subheader("💾 Saving Results...")
             
-            # Standardize column names
-            if not schedule_df.empty:
-                schedule_df = schedule_df.rename(columns={
-                    'task_id': 'TaskID',
-                    'start': 'Start',
-                    'end': 'End',
-                    'finish': 'End'
-                })
-            
+            # Store standardized schedule DataFrame
             SessionStateManager.set('schedule_dataframe', schedule_df)
             SessionStateManager.set('schedule_generated', True)
             SessionStateManager.set('output_folder', output_folder)
@@ -413,17 +552,38 @@ class ScheduleGenerator:
             SessionStateManager.set('last_schedule_run', pd.Timestamp.now())
             SessionStateManager.set('tasks_source', 'uploaded')
 
-            # Generate Gantt chart
+            # Generate Gantt chart with DataFrame
             if output_folder and os.path.exists(output_folder):
                 gantt_html = os.path.join(output_folder, "interactive_gantt.html")
                 try:
                     generate_interactive_gantt(schedule_df, gantt_html)
                 except Exception as e:
                     logger.warning(f"Gantt generation failed: {e}")
+                    # Try with the schedule dict as fallback
+                    try:
+                        generate_interactive_gantt(schedule, gantt_html)
+                    except:
+                        pass
 
             progress_bar.progress(100)
             status_text.subheader("✅ Schedule Generated!")
             st.success("Schedule generated successfully from uploaded files!")
+            
+            # Show summary
+            with st.expander("📊 Schedule Summary", expanded=True):
+                col1, col2, col3, col4 = st.columns(4)
+                with col1:
+                    st.metric("Total Tasks", len(schedule_df))
+                with col2:
+                    critical_tasks = schedule_df.get('Critical', pd.Series([False])).sum()
+                    st.metric("Critical Tasks", int(critical_tasks))
+                with col3:
+                    total_duration = schedule_df['DurationDays'].sum() if 'DurationDays' in schedule_df.columns else 0
+                    st.metric("Total Duration", f"{total_duration:.0f} days")
+                with col4:
+                    unique_disciplines = schedule_df['Discipline'].nunique() if 'Discipline' in schedule_df.columns else 0
+                    st.metric("Disciplines", unique_disciplines)
+            
             return True
 
         except Exception as e:
@@ -510,6 +670,23 @@ def show():
     # Ensure session is initialized
     SessionStateManager.initialize()
     
+    # Add quick start guidance
+    with st.expander("🚀 Quick Start Guide", expanded=False):
+        st.markdown("""
+        **Minimum Steps to Generate Schedule:**
+        1. ✅ **Project Setup** → Define zones & floors, set start date
+        2. ✅ **Template Manager** → Use default or upload tasks/workers/equipment
+        3. ✅ **Quantity Template** → Generate from Template Manager, fill quantities, upload here
+        4. ⚙️ **Zone Sequence** → Configure discipline flow (optional)
+        5. 🎯 **Generate Schedule** → Upload all templates and generate
+        
+        **Required Files:**
+        - Tasks Template (Excel/CSV)
+        - Quantity Matrix (filled from generated template)
+        - Workers Template (Excel/CSV)
+        - Equipment Template (Excel/CSV)
+        """)
+    
     # Use ProjectManager to get active project
     project = ProjectManager.get_or_create_active_project()
     if not project:
@@ -527,105 +704,41 @@ def show():
     
     with tab1:
         st.subheader("📤 Upload Required Files")
-        st.info("**All four files are required** for schedule generation.")
-        
+        st.info("**All four files are required** for schedule generation.")  
+
+        def render_upload_control(label: str, key: str, template_type: str):
+            file = st.file_uploader(label, type=["xlsx", "xls", "csv"], key=key)
+            if not file:
+                return
+            try:
+                df, validation_result = TemplateService.upload_and_validate(template_type, file)
+                if df is None:
+                    st.error(f"❌ Error: {validation_result.get('error', 'Unknown error')}")
+                    return
+
+                # Store centrally
+                TemplateService.store_template(template_type, df, validation_result)
+
+                is_valid = validation_result.get('is_valid', False)
+                row_count = len(df)
+                if is_valid:
+                    st.success(f"✅ {row_count} {template_type} rows - Valid")
+                else:
+                    st.warning(f"⚠️ {row_count} {template_type} rows - Validation issues")
+                    with st.expander("View validation details"):
+                        display_validation_results(is_valid, validation_result, f"{label}")
+            except Exception as e:
+                st.error(f"❌ Error: {e}")
+
         col1, col2, col3, col4 = st.columns(4)
-        
         with col1:
-            file = st.file_uploader("Tasks Template", type=["xlsx", "xls", "csv"], key="tasks_upload")
-            if file:
-                try:
-                    # Use FileHandler for reading
-                    df, error = FileHandler.read_uploaded_file(file, 'tasks')
-                    if error:
-                        st.error(f"❌ Error: {error}")
-                    else:
-                        # Validate tasks template
-                        is_valid, validation_result = TemplateValidator.validate_tasks_df(df)
-                        if is_valid:
-                            SessionStateManager.set('uploaded_tasks', df)
-                            SessionStateManager.set('tasks_validation_result', validation_result)
-                            st.success(f"✅ {len(df)} tasks - Valid")
-                        else:
-                            SessionStateManager.set('uploaded_tasks', df)  # Still store for preview
-                            SessionStateManager.set('tasks_validation_result', validation_result)
-                            st.warning(f"⚠️ {len(df)} tasks - Validation issues")
-                            with st.expander("View validation details"):
-                                display_validation_results(is_valid, validation_result, "Tasks Template")
-                except Exception as e:
-                    st.error(f"❌ Error: {e}")
-        
+            render_upload_control("Tasks Template", "tasks_upload", "tasks")
         with col2:
-            file = st.file_uploader("Quantity Matrix", type=["xlsx", "xls", "csv"], key="quantity_upload")
-            if file:
-                try:
-                    # Use FileHandler for reading
-                    df, error = FileHandler.read_uploaded_file(file, 'quantity')
-                    if error:
-                        st.error(f"❌ Error: {error}")
-                    else:
-                        # Validate quantity matrix
-                        is_valid, validation_result = TemplateValidator.validate_quantity_df(df)
-                        if is_valid:
-                            SessionStateManager.set('uploaded_quantity', df)
-                            SessionStateManager.set('quantity_validation_result', validation_result)
-                            st.success(f"✅ {len(df)} quantities - Valid")
-                        else:
-                            SessionStateManager.set('uploaded_quantity', df)
-                            SessionStateManager.set('quantity_validation_result', validation_result)
-                            st.warning(f"⚠️ {len(df)} quantities - Validation issues")
-                            with st.expander("View validation details"):
-                                display_validation_results(is_valid, validation_result, "Quantity Matrix")
-                except Exception as e:
-                    st.error(f"❌ Error: {e}")
-        
+            render_upload_control("Quantity Matrix", "quantity_upload", "quantity")
         with col3:
-            file = st.file_uploader("Workers Template", type=["xlsx", "xls", "csv"], key="workers_upload")
-            if file:
-                try:
-                    # Use FileHandler for reading
-                    df, error = FileHandler.read_uploaded_file(file, 'workers')
-                    if error:
-                        st.error(f"❌ Error: {error}")
-                    else:
-                        # Validate workers template
-                        is_valid, validation_result = TemplateValidator.validate_workers_df(df)
-                        if is_valid:
-                            SessionStateManager.set('uploaded_workers', df)
-                            SessionStateManager.set('workers_validation_result', validation_result)
-                            st.success(f"✅ {len(df)} workers - Valid")
-                        else:
-                            SessionStateManager.set('uploaded_workers', df)
-                            SessionStateManager.set('workers_validation_result', validation_result)
-                            st.warning(f"⚠️ {len(df)} workers - Validation issues")
-                            with st.expander("View validation details"):
-                                display_validation_results(is_valid, validation_result, "Workers Template")
-                except Exception as e:
-                    st.error(f"❌ Error: {e}")
-        
+            render_upload_control("Workers Template", "workers_upload", "workers")
         with col4:
-            file = st.file_uploader("Equipment Template", type=["xlsx", "xls", "csv"], key="equipment_upload")
-            if file:
-                try:
-                    # Use FileHandler for reading
-                    df, error = FileHandler.read_uploaded_file(file, 'equipment')
-                    if error:
-                        st.error(f"❌ Error: {error}")
-                    else:
-                        # Validate equipment template
-                        is_valid, validation_result = TemplateValidator.validate_equipment_df(df)
-                        if is_valid:
-                            SessionStateManager.set('uploaded_equipment', df)
-                            SessionStateManager.set('equipment_validation_result', validation_result)
-                            st.success(f"✅ {len(df)} equipment - Valid")
-                        else:
-                            SessionStateManager.set('uploaded_equipment', df)
-                            SessionStateManager.set('equipment_validation_result', validation_result)
-                            st.warning(f"⚠️ {len(df)} equipment - Validation issues")
-                            with st.expander("View validation details"):
-                                display_validation_results(is_valid, validation_result, "Equipment Template")
-                except Exception as e:
-                    st.error(f"❌ Error: {e}")
+            render_upload_control("Equipment Template", "equipment_upload", "equipment")
     
     with tab2:
         render_zone_sequence_editor()
@@ -645,7 +758,7 @@ def show():
         is_valid, message = ScheduleGenerator.validate_uploaded_files()
         
         if is_valid and all_valid:
-            if st.button("🎯 Generate Construction Schedule", type="primary", use_container_width=True):
+            if st.button("🎯 Generate Construction Schedule", type="primary", width='stretch'):
                 success = ScheduleGenerator.generate_schedule()
                 if success:
                     st.balloons()

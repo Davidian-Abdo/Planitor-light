@@ -7,8 +7,132 @@ import pandas as pd
 from services.session_state_manager import SessionStateManager
 from utils.load_defaults import load_default_tasks
 
-def render_tasks_table():
+def render_tasks_table(df: pd.DataFrame = None, display_only: bool = False):
     """Render tasks table with three duration methods support"""
+    
+    # FIX: Handle display_only mode with filters
+    if display_only:
+        if df is not None and not df.empty:
+            st.subheader("📋 Tasks Template Preview")
+            
+            # FIX: Add filters even in display_only mode
+            with st.expander("🔍 Filter Options", expanded=True):
+                col1, col2, col3 = st.columns(3)
+                
+                with col1:
+                    if 'discipline' in df.columns:
+                        disciplines = ["All"] + sorted(df['discipline'].dropna().unique().tolist())
+                        selected_discipline = st.selectbox(
+                            "Filter by Discipline", 
+                            disciplines, 
+                            key="display_tasks_disc_filter"
+                        )
+                    else:
+                        selected_discipline = "All"
+                
+                with col2:
+                    if 'sub_discipline' in df.columns:
+                        sub_disciplines = ["All"] + sorted(df['sub_discipline'].dropna().unique().tolist())
+                        selected_sub_discipline = st.selectbox(
+                            "Filter by Sub-Discipline",
+                            sub_disciplines,
+                            key="display_tasks_sub_disc_filter"
+                        )
+                    else:
+                        selected_sub_discipline = "All"
+                
+                with col3:
+                    if 'duration_method' in df.columns:
+                        duration_methods = ["All"] + sorted(df['duration_method'].dropna().unique().tolist())
+                        selected_method = st.selectbox(
+                            "Filter by Duration Method",
+                            duration_methods,
+                            key="display_tasks_method_filter"
+                        )
+                    else:
+                        selected_method = "All"
+            
+            # Apply filters
+            filtered_df = df.copy()
+            if selected_discipline != "All" and 'discipline' in filtered_df.columns:
+                filtered_df = filtered_df[filtered_df['discipline'] == selected_discipline]
+            if selected_sub_discipline != "All" and 'sub_discipline' in filtered_df.columns:
+                filtered_df = filtered_df[filtered_df['sub_discipline'] == selected_sub_discipline]
+            if selected_method != "All" and 'duration_method' in filtered_df.columns:
+                filtered_df = filtered_df[filtered_df['duration_method'] == selected_method]
+            
+            # Show statistics
+            col_stat1, col_stat2, col_stat3 = st.columns(3)
+            with col_stat1:
+                st.metric("Total Tasks", len(filtered_df))
+            with col_stat2:
+                if 'discipline' in filtered_df.columns:
+                    st.metric("Disciplines", filtered_df['discipline'].nunique())
+                else:
+                    st.metric("Disciplines", "N/A")
+            with col_stat3:
+                if 'base_duration' in filtered_df.columns:
+                    avg_duration = filtered_df['base_duration'].mean()
+                    st.metric("Avg Duration", f"{avg_duration:.1f} days")
+                else:
+                    st.metric("Avg Duration", "N/A")
+            
+            # Show duration method distribution
+            if 'duration_method' in filtered_df.columns:
+                duration_stats = filtered_df['duration_method'].value_counts()
+                st.info(f"**Duration Methods:** {dict(duration_stats)}")
+            
+            # Show table with key columns highlighted
+            display_columns = ['id', 'name', 'discipline', 'sub_discipline', 'base_duration', 
+                             'duration_method', 'resource_type', 'task_type', 'repeat_on_floor']
+            
+            # Ensure all columns exist
+            available_columns = [col for col in display_columns if col in filtered_df.columns]
+            
+            st.dataframe(
+                filtered_df[available_columns],
+                width='stretch',
+                height=400,
+                column_config={
+                    'id': st.column_config.TextColumn("Task ID", width="small"),
+                    'name': st.column_config.TextColumn("Task Name", width="medium"),
+                    'discipline': st.column_config.TextColumn("Discipline", width="small"),
+                    'sub_discipline': st.column_config.TextColumn("Sub-Discipline", width="small"),
+                    'base_duration': st.column_config.NumberColumn("Duration (days)", width="small"),
+                    'duration_method': st.column_config.TextColumn("Duration Method", width="small"),
+                    'resource_type': st.column_config.TextColumn("Resource Type", width="small"),
+                    'task_type': st.column_config.TextColumn("Task Type", width="small"),
+                    'repeat_on_floor': st.column_config.TextColumn("Repeat on Floor", width="small")
+                }
+            )
+            
+            # Show column info
+            with st.expander("📋 Column Information", expanded=False):
+                col_info = {
+                    'id': 'Unique task identifier',
+                    'name': 'Task description',
+                    'discipline': 'Main discipline category',
+                    'sub_discipline': 'Sub-category within discipline',
+                    'base_duration': 'Default duration in days',
+                    'duration_method': 'Duration calculation method (FIXED/QUANTITY_BASED/RESOURCE_BASED)',
+                    'unit_duration': 'Duration per unit (for quantity-based tasks)',
+                    'resource_type': 'Type of resource (worker/equipment)',
+                    'task_type': 'Task classification',
+                    'min_crews_needed': 'Minimum number of crews required',
+                    'repeat_on_floor': 'Whether task repeats on each floor',
+                    'predecessors': 'List of predecessor task IDs',
+                    'cross_floor_links': 'Cross-floor dependency links'
+                }
+                
+                info_df = pd.DataFrame(list(col_info.items()), columns=['Column', 'Description'])
+                st.dataframe(info_df, width='stretch')
+            
+            return filtered_df
+        else:
+            st.info("No tasks data to display")
+            return None
+    
+    # Original interactive mode continues below...
     st.subheader("📋 Tasks Template")
     
     # Get current state via SessionStateManager
@@ -39,54 +163,65 @@ def render_tasks_table():
         df = load_default_tasks()
         
         # Show duration method distribution
-        duration_stats = df['duration_method'].value_counts()
-        st.info(f"**Duration Methods:** {dict(duration_stats)}")
+        if 'duration_method' in df.columns:
+            duration_stats = df['duration_method'].value_counts()
+            st.info(f"**Duration Methods:** {dict(duration_stats)}")
         
         # Filters for better preview
-        col_filter1, col_filter2 = st.columns(2)
+        col_filter1, col_filter2, col_filter3 = st.columns(3)
         
         with col_filter1:
-            disciplines = ["All"] + sorted(df['discipline'].dropna().unique().tolist())
-            selected_discipline = st.selectbox(
-                "Filter by Discipline", 
-                disciplines, 
-                key="tm_tasks_disc_filter"
-            )
+            if 'discipline' in df.columns:
+                disciplines = ["All"] + sorted(df['discipline'].dropna().unique().tolist())
+                selected_discipline = st.selectbox(
+                    "Filter by Discipline", 
+                    disciplines, 
+                    key="tm_tasks_disc_filter"
+                )
+            else:
+                selected_discipline = "All"
         
         with col_filter2:
-            duration_methods = ["All"] + sorted(df['duration_method'].dropna().unique().tolist())
-            selected_method = st.selectbox(
-                "Filter by Duration Method",
-                duration_methods,
-                key="tm_tasks_method_filter"
-            )
+            if 'sub_discipline' in df.columns:
+                sub_disciplines = ["All"] + sorted(df['sub_discipline'].dropna().unique().tolist())
+                selected_sub_discipline = st.selectbox(
+                    "Filter by Sub-Discipline",
+                    sub_disciplines,
+                    key="tm_tasks_sub_disc_filter"
+                )
+            else:
+                selected_sub_discipline = "All"
+        
+        with col_filter3:
+            if 'duration_method' in df.columns:
+                duration_methods = ["All"] + sorted(df['duration_method'].dropna().unique().tolist())
+                selected_method = st.selectbox(
+                    "Filter by Duration Method",
+                    duration_methods,
+                    key="tm_tasks_method_filter"
+                )
+            else:
+                selected_method = "All"
         
         # Apply filters
-        if selected_discipline != "All":
+        if selected_discipline != "All" and 'discipline' in df.columns:
             df = df[df['discipline'] == selected_discipline]
-        if selected_method != "All":
+        if selected_sub_discipline != "All" and 'sub_discipline' in df.columns:
+            df = df[df['sub_discipline'] == selected_sub_discipline]
+        if selected_method != "All" and 'duration_method' in df.columns:
             df = df[df['duration_method'] == selected_method]
         
         # Show table with key columns highlighted
-        display_columns = ['id', 'name', 'discipline', 'base_duration', 
-                          'duration_method', 'resource_type', 'task_type']
+        display_columns = ['id', 'name', 'discipline', 'sub_discipline', 'base_duration', 
+                          'duration_method', 'resource_type', 'task_type', 'repeat_on_floor']
         
         # Ensure all columns exist
         display_df = df[[col for col in display_columns if col in df.columns]]
         
         st.dataframe(
             display_df,
-            use_container_width=True,
-            height=400,
-            column_config={
-                'id': st.column_config.TextColumn("Task ID", width="small"),
-                'name': st.column_config.TextColumn("Task Name", width="medium"),
-                'discipline': st.column_config.TextColumn("Discipline", width="small"),
-                'base_duration': st.column_config.NumberColumn("Duration (days)", width="small"),
-                'duration_method': st.column_config.TextColumn("Duration Method", width="small"),
-                'resource_type': st.column_config.TextColumn("Resource Type", width="small"),
-                'task_type': st.column_config.TextColumn("Task Type", width="small")
-            }
+            width='stretch',
+            height=400
         )
         
         # Show statistics
@@ -95,10 +230,16 @@ def render_tasks_table():
             with col_stat1:
                 st.metric("Total Tasks", len(df))
             with col_stat2:
-                st.metric("Disciplines", df['discipline'].nunique())
+                if 'discipline' in df.columns:
+                    st.metric("Disciplines", df['discipline'].nunique())
+                else:
+                    st.metric("Disciplines", "N/A")
             with col_stat3:
-                avg_duration = df['base_duration'].mean()
-                st.metric("Avg Duration", f"{avg_duration:.1f} days")
+                if 'base_duration' in df.columns:
+                    avg_duration = df['base_duration'].mean()
+                    st.metric("Avg Duration", f"{avg_duration:.1f} days")
+                else:
+                    st.metric("Avg Duration", "N/A")
         
         return df
     
@@ -125,18 +266,32 @@ def render_tasks_table():
             st.info(f"**Duration Methods:** {dict(duration_stats)}")
         
         # Basic filtering
-        if 'discipline' in df.columns:
-            col_filter1, col_filter2 = st.columns(2)
+        if 'discipline' in df.columns or 'sub_discipline' in df.columns:
+            col_filter1, col_filter2, col_filter3 = st.columns(3)
             
             with col_filter1:
-                disciplines = ["All"] + sorted(df['discipline'].dropna().unique().tolist())
-                selected_discipline = st.selectbox(
-                    "Filter by Discipline", 
-                    disciplines, 
-                    key="uploaded_tasks_disc_filter"
-                )
+                if 'discipline' in df.columns:
+                    disciplines = ["All"] + sorted(df['discipline'].dropna().unique().tolist())
+                    selected_discipline = st.selectbox(
+                        "Filter by Discipline", 
+                        disciplines, 
+                        key="uploaded_tasks_disc_filter"
+                    )
+                else:
+                    selected_discipline = "All"
             
             with col_filter2:
+                if 'sub_discipline' in df.columns:
+                    sub_disciplines = ["All"] + sorted(df['sub_discipline'].dropna().unique().tolist())
+                    selected_sub_discipline = st.selectbox(
+                        "Filter by Sub-Discipline",
+                        sub_disciplines,
+                        key="uploaded_tasks_sub_disc_filter"
+                    )
+                else:
+                    selected_sub_discipline = "All"
+            
+            with col_filter3:
                 if 'duration_method' in df.columns:
                     duration_methods = ["All"] + sorted(df['duration_method'].dropna().unique().tolist())
                     selected_method = st.selectbox(
@@ -148,21 +303,23 @@ def render_tasks_table():
                     selected_method = "All"
             
             # Apply filters
-            if selected_discipline != "All":
+            if selected_discipline != "All" and 'discipline' in df.columns:
                 df = df[df['discipline'] == selected_discipline]
+            if selected_sub_discipline != "All" and 'sub_discipline' in df.columns:
+                df = df[df['sub_discipline'] == selected_sub_discipline]
             if selected_method != "All" and 'duration_method' in df.columns:
                 df = df[df['duration_method'] == selected_method]
         
         # Show key columns
-        key_columns = ['id', 'name', 'discipline', 'base_duration', 
-                      'duration_method', 'resource_type', 'task_type']
+        key_columns = ['id', 'name', 'discipline', 'sub_discipline', 'base_duration', 
+                      'duration_method', 'resource_type', 'task_type', 'repeat_on_floor']
         
         # Only show columns that exist
         display_columns = [col for col in key_columns if col in df.columns]
         
         st.dataframe(
             df[display_columns],
-            use_container_width=True,
+            width='stretch',
             height=400
         )
         

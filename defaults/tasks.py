@@ -1,362 +1,1164 @@
+"""
+Enhanced Default Tasks for Primavera-Level Construction Planning
+Includes Façade, Toiture, Sousol, Lots techniques, Aménagement ext, and Aménagement int
+"""
+
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict, Any, Union
-from datetime import datetime
+from typing import List, Optional, Dict, Any
+from defaults.domain_models import BaseTask, DurationMethod, TaskType, FloorScope, TaskComplexity
 
-from defaults.domain_models import BaseTask, Task
+disciplines = [
+    "Préliminaires", "Terrassement", "GrosŒuvre", 
+    "FondationsProfondes", "Façade", "Toiture", "Sousol",
+    "Lots techniques", "Aménagement ext", "Aménagement int"
+]
 
-
-disciplines=["Préliminaires","Terrassement","SecondŒuvre","GrosŒuvre","FondationsProfondes"]
 BASE_TASKS = {
     "Préliminaires": [
         BaseTask(
             id="PRE-01", name="Validation Plan Implantation EXE", discipline="Préliminaires",
-            sub_discipline="PréparationTerrain", resource_type="Topographe", task_type="supervision",
-            base_duration=1, predecessors=[], repeat_on_floor=False,
-            duration_method="FIXED", unit_duration=None
+            sub_discipline="PréparationTerrain", resource_type="Topographe", task_type=TaskType.SUPERVISION,
+            base_duration=1, duration_method=DurationMethod.FIXED, unit_duration=1,
+            predecessors=[], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.0, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="PRE001", wbs_code="1.1.1"
         ),
         BaseTask(
             id="PRE-02", name="Installation Chantier - Bases Vie", discipline="Préliminaires",
-            sub_discipline="InstallationChantier", resource_type="Maçon", task_type="worker",
-            base_duration=5, repeat_on_floor=False, min_crews_needed=2, predecessors=["PRE-01"],
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="InstallationChantier", resource_type="Maçon", task_type=TaskType.WORKER,
+            base_duration=5, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4, predecessors=["PRE-01"],
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="PRE002", wbs_code="1.1.2"
         ),
         BaseTask(
             id="PRE-03", name="Levé Topographique Initial", discipline="Préliminaires",
-            sub_discipline="PréparationTerrain", resource_type="Topographe", task_type="supervision",
-            predecessors=["PRE-01"], base_duration=2, repeat_on_floor=False, min_crews_needed=1,
-            duration_method="FIXED", unit_duration=None
+            sub_discipline="PréparationTerrain", resource_type="Topographe", task_type=TaskType.SUPERVISION,
+            base_duration=2, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=1, max_crews_allowed=2, predecessors=["PRE-01"],
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.0, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="PRE003", wbs_code="1.1.3"
         ),
     ],
 
     "Terrassement": [
         BaseTask(
             id="TER-01", name="Validation Plans Niveaux EXE", discipline="Terrassement",
-            sub_discipline="Excavation", resource_type="Topographe", task_type="supervision",
-            base_duration=1, min_crews_needed=1, predecessors=["PRE-03"], repeat_on_floor=False,
-            duration_method="FIXED", unit_duration=None
+            sub_discipline="Excavation", resource_type="Topographe", task_type=TaskType.SUPERVISION,
+            base_duration=1, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=1, max_crews_allowed=2, predecessors=["PRE-03"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.0, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="TER001", wbs_code="1.2.1"
         ),
         BaseTask(
             id="TER-02", name="Décapage Terrain Végétal", discipline="Terrassement",
-            sub_discipline="Décapage", resource_type="ConducteurEngins", task_type="equipment",
-            base_duration=3, min_equipment_needed={"Bulldozer": 1, "Chargeuse": 1},
-            min_crews_needed=2, predecessors=["TER-01"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="Décapage", resource_type="ConducteurEngins", task_type=TaskType.EQUIPMENT,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Bulldozer": 1, "Chargeuse": 1},
+            max_equipment_allowed={"Bulldozer": 2, "Chargeuse": 2},
+            predecessors=["TER-01"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="TER002", wbs_code="1.2.2"
         ),
         BaseTask(
             id="TER-03", name="Excavation en Masse", discipline="Terrassement",
-            sub_discipline="Excavation", resource_type="ConducteurEngins", task_type="equipment",
-            base_duration=10, min_equipment_needed={"Pelle": 2, "Chargeuse": 1, "Camion": 3},
-            min_crews_needed=4, predecessors=["TER-02"], repeat_on_floor=False,
-            duration_method="QUANTITY_BASED", unit_duration=1
+            sub_discipline="Excavation", resource_type="ConducteurEngins", task_type=TaskType.EQUIPMENT,
+            base_duration=10, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.05,
+            min_crews_needed=4, max_crews_allowed=8,
+            min_equipment_needed={"Pelle": 2, "Chargeuse": 1, "Camion": 3},
+            max_equipment_allowed={"Pelle": 4, "Chargeuse": 2, "Camion": 6},
+            predecessors=["TER-02"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            weather_sensitive=True, constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="TER003", wbs_code="1.2.3"
         ),
     ],
 
     "FondationsProfondes": [
-        # PIEUX FORÉS
         BaseTask(
             id="FDP-01", name="Reconnaissance Géotechnique Complémentaire", discipline="FondationsProfondes",
-            sub_discipline="Pieux", resource_type="Topographe", task_type="supervision", base_duration=3,
-            predecessors=["TER-03"], repeat_on_floor=False,
-            duration_method="FIXED", unit_duration=None
+            sub_discipline="Pieux", resource_type="Topographe", task_type=TaskType.SUPERVISION,
+            base_duration=3, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=1, max_crews_allowed=2, predecessors=["TER-03"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP001", wbs_code="1.3.1"
         ),
         BaseTask(
             id="FDP-02", name="Implantation Axes Pieux", discipline="FondationsProfondes",
-            sub_discipline="Pieux", resource_type="Topographe", task_type="worker", base_duration=2,
-            min_crews_needed=2, predecessors=["FDP-01"], repeat_on_floor=False,
-            duration_method="FIXED", unit_duration=None
+            sub_discipline="Pieux", resource_type="Topographe", task_type=TaskType.WORKER,
+            base_duration=2, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4, predecessors=["FDP-01"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.0, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP002", wbs_code="1.3.2"
         ),
         BaseTask(
             id="FDP-03", name="Forage des Pieux", discipline="FondationsProfondes",
-            sub_discipline="Pieux", resource_type="ConducteurEngins", task_type="equipment", base_duration=15,
-            min_equipment_needed={"Foreuse": 2, "Camion": 3}, min_crews_needed=4,
-            predecessors=["FDP-02"], repeat_on_floor=False,
-            duration_method="QUANTITY_BASED", unit_duration=1
+            sub_discipline="Pieux", resource_type="ConducteurEngins", task_type=TaskType.EQUIPMENT,
+            base_duration=15, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.1,
+            min_crews_needed=4, max_crews_allowed=8,
+            min_equipment_needed={"Foreuse": 2, "Camion": 3},
+            max_equipment_allowed={"Foreuse": 4, "Camion": 6},
+            predecessors=["FDP-02"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.4, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP003", wbs_code="1.3.3"
         ),
         BaseTask(
             id="FDP-04", name="Nettoyage Fond de Fouille", discipline="FondationsProfondes",
-            sub_discipline="Pieux", resource_type="ConducteurEngins", task_type="equipment", base_duration=2,
-            min_equipment_needed={"Pelle": 1}, min_crews_needed=2,
-            predecessors=["FDP-03"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="Pieux", resource_type="ConducteurEngins", task_type=TaskType.EQUIPMENT,
+            base_duration=2, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Pelle": 1},
+            max_equipment_allowed={"Pelle": 2},
+            predecessors=["FDP-03"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.1, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP004", wbs_code="1.3.4"
         ),
         BaseTask(
             id="FDP-05", name="Contrôle Géotechnique Fond de Fouille", discipline="FondationsProfondes",
-            sub_discipline="Pieux", resource_type="Topographe", task_type="supervision", base_duration=1,
-            min_crews_needed=1, predecessors=["FDP-04"], repeat_on_floor=False,
-            duration_method="FIXED", unit_duration=None
+            sub_discipline="Pieux", resource_type="Topographe", task_type=TaskType.SUPERVISION,
+            base_duration=1, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=1, max_crews_allowed=2, predecessors=["FDP-04"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.0, productivity_factor=1.0,
+            quality_gate=True, constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP005", wbs_code="1.3.5"
         ),
         BaseTask(
             id="FDP-06", name="Ferraillage des Pieux", discipline="FondationsProfondes",
-            sub_discipline="Pieux", resource_type="Ferrailleur", task_type="worker", base_duration=8,
-            min_equipment_needed={"Grue mobile": 1}, min_crews_needed=3,
-            predecessors=["FDP-05"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="Pieux", resource_type="Ferrailleur", task_type=TaskType.WORKER,
+            base_duration=8, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Grue mobile": 1},
+            max_equipment_allowed={"Grue mobile": 2},
+            predecessors=["FDP-05"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP006", wbs_code="1.3.6"
         ),
         BaseTask(
             id="FDP-07", name="Bétonnage des Pieux par Trémie", discipline="FondationsProfondes",
-            sub_discipline="Pieux", resource_type="BétonArmé", task_type="hybrid", base_duration=6,
-            min_equipment_needed={"Bétonier": 2, "Pump": 1}, min_crews_needed=4,
-            predecessors=["FDP-06"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="Pieux", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=6, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=4, max_crews_allowed=8,
+            min_equipment_needed={"Bétonier": 2, "Pump": 1},
+            max_equipment_allowed={"Bétonier": 4, "Pump": 2},
+            predecessors=["FDP-06"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP007", wbs_code="1.3.7"
         ),
         BaseTask(
             id="FDP-08", name="Contrôle Béton par Carottage", discipline="FondationsProfondes",
-            sub_discipline="Pieux", resource_type="BétonArmé", task_type="supervision", base_duration=4,
-            min_crews_needed=1, predecessors=["FDP-07"], repeat_on_floor=False, delay=14,
-            duration_method="FIXED", unit_duration=None
+            sub_discipline="Pieux", resource_type="BétonArmé", task_type=TaskType.SUPERVISION,
+            base_duration=4, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=1, max_crews_allowed=2, predecessors=["FDP-07"], repeat_on_floor=False, 
+            floor_scope=FloorScope.NONE, delay=14,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.0, productivity_factor=1.0,
+            quality_gate=True, constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP008", wbs_code="1.3.8"
         ),
-
-        # PAROIS MOULÉES
         BaseTask(
             id="FDP-09", name="Exécution Parois Moulées Guides", discipline="FondationsProfondes",
-            sub_discipline="ParoisMoulées", resource_type="ConducteurEngins", task_type="equipment", base_duration=5,
-            min_equipment_needed={"Hydrofraise": 1}, min_crews_needed=3,
-            predecessors=["FDP-02"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="ParoisMoulées", resource_type="ConducteurEngins", task_type=TaskType.EQUIPMENT,
+            base_duration=5, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Hydrofraise": 1},
+            max_equipment_allowed={"Hydrofraise": 2},
+            predecessors=["FDP-02"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP009", wbs_code="1.3.9"
         ),
         BaseTask(
             id="FDP-10", name="Forage Parois Moulées", discipline="FondationsProfondes",
-            sub_discipline="ParoisMoulées", resource_type="ConducteurEngins", task_type="equipment", base_duration=12,
-            min_equipment_needed={"Hydrofraise": 1}, min_crews_needed=4,
-            predecessors=["FDP-09"], repeat_on_floor=False,
-            duration_method="QUANTITY_BASED", unit_duration=1
+            sub_discipline="ParoisMoulées", resource_type="ConducteurEngins", task_type=TaskType.EQUIPMENT,
+            base_duration=12, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.08,
+            min_crews_needed=4, max_crews_allowed=8,
+            min_equipment_needed={"Hydrofraise": 1},
+            max_equipment_allowed={"Hydrofraise": 2},
+            predecessors=["FDP-09"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.4, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP010", wbs_code="1.3.10"
         ),
         BaseTask(
             id="FDP-11", name="Pose Cage Ferraillage Parois", discipline="FondationsProfondes",
-            sub_discipline="ParoisMoulées", resource_type="Ferrailleur", task_type="worker", base_duration=7,
-            min_equipment_needed={"Grue mobile": 2}, min_crews_needed=4,
-            predecessors=["FDP-10"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="ParoisMoulées", resource_type="Ferrailleur", task_type=TaskType.WORKER,
+            base_duration=7, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=4, max_crews_allowed=8,
+            min_equipment_needed={"Grue mobile": 2},
+            max_equipment_allowed={"Grue mobile": 4},
+            predecessors=["FDP-10"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP011", wbs_code="1.3.11"
         ),
         BaseTask(
             id="FDP-12", name="Bétonnage Parois Moulées", discipline="FondationsProfondes",
-            sub_discipline="ParoisMoulées", resource_type="BétonArmé", task_type="hybrid", base_duration=8,
-            min_equipment_needed={"Bétonier": 3, "Pump": 1}, min_crews_needed=5,
-            predecessors=["FDP-11"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="ParoisMoulées", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=8, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=5, max_crews_allowed=10,
+            min_equipment_needed={"Bétonier": 3, "Pump": 1},
+            max_equipment_allowed={"Bétonier": 6, "Pump": 2},
+            predecessors=["FDP-11"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP012", wbs_code="1.3.12"
         ),
-
-        # MICROPIEUX ET INCLUSIONS
         BaseTask(
             id="FDP-13", name="Forage MicroPieux", discipline="FondationsProfondes",
-            sub_discipline="MicroPieux", resource_type="ConducteurEngins", task_type="equipment", base_duration=10,
-            min_equipment_needed={"Foreuse": 3}, min_crews_needed=4,
-            predecessors=["FDP-02"], repeat_on_floor=False,
-            duration_method="QUANTITY_BASED", unit_duration=1
+            sub_discipline="MicroPieux", resource_type="ConducteurEngins", task_type=TaskType.EQUIPMENT,
+            base_duration=10, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.07,
+            min_crews_needed=4, max_crews_allowed=8,
+            min_equipment_needed={"Foreuse": 3},
+            max_equipment_allowed={"Foreuse": 6},
+            predecessors=["FDP-02"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP013", wbs_code="1.3.13"
         ),
         BaseTask(
             id="FDP-14", name="Injection MicroPieux", discipline="FondationsProfondes",
-            sub_discipline="MicroPieux", resource_type="OpérateurJetGrouting", task_type="hybrid", base_duration=6,
-            min_equipment_needed={"Pump": 2}, min_crews_needed=3,
-            predecessors=["FDP-13"], repeat_on_floor=False,
-            duration_method="QUANTITY_BASED", unit_duration=1
+            sub_discipline="MicroPieux", resource_type="OpérateurJetGrouting", task_type=TaskType.HYBRID,
+            base_duration=6, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.05,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Pump": 2},
+            max_equipment_allowed={"Pump": 4},
+            predecessors=["FDP-13"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP014", wbs_code="1.3.14"
         ),
         BaseTask(
             id="FDP-15", name="Mise en Place Inclusions Rigides", discipline="FondationsProfondes",
-            sub_discipline="Inclusions", resource_type="BétonArmé", task_type="equipment", base_duration=8,
-            min_equipment_needed={"Foreuse": 2}, min_crews_needed=3,
-            predecessors=["FDP-02"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="Inclusions", resource_type="BétonArmé", task_type=TaskType.EQUIPMENT,
+            base_duration=8, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Foreuse": 2},
+            max_equipment_allowed={"Foreuse": 4},
+            predecessors=["FDP-02"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP015", wbs_code="1.3.15"
         ),
-
-        # TRAITEMENTS DE SOL
         BaseTask(
             id="FDP-16", name="Jet Grouting - Colonnes de Sol", discipline="FondationsProfondes",
-            sub_discipline="Inclusions", resource_type="OpérateurJetGrouting", task_type="equipment", base_duration=12,
-            min_equipment_needed={"Pump": 2}, min_crews_needed=4,
-            predecessors=["FDP-01"], repeat_on_floor=False,
-            duration_method="QUANTITY_BASED", unit_duration=1
+            sub_discipline="Inclusions", resource_type="OpérateurJetGrouting", task_type=TaskType.EQUIPMENT,
+            base_duration=12, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.06,
+            min_crews_needed=4, max_crews_allowed=8,
+            min_equipment_needed={"Pump": 2},
+            max_equipment_allowed={"Pump": 4},
+            predecessors=["FDP-01"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP016", wbs_code="1.3.16"
         ),
         BaseTask(
             id="FDP-17", name="Contrôle Intégrité Pieux par Sismique", discipline="FondationsProfondes",
-            sub_discipline="Pieux", resource_type="Topographe", task_type="supervision", base_duration=3,
-            min_crews_needed=2, predecessors=["FDP-08"], repeat_on_floor=False,
-            duration_method="FIXED", unit_duration=None
+            sub_discipline="Pieux", resource_type="Topographe", task_type=TaskType.SUPERVISION,
+            base_duration=3, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4, predecessors=["FDP-08"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.0, productivity_factor=1.0,
+            quality_gate=True, constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FDP017", wbs_code="1.3.17"
         ),
     ],
 
     "GrosŒuvre": [
-        # FONDATIONS SUPERFICIELLES
         BaseTask(
             id="GO-F-01", name="Validation Plans Coffrage/Ferraillage Fondations", discipline="GrosŒuvre",
-            sub_discipline="FondationsSuperficielles", resource_type="BétonArmé", task_type="supervision", base_duration=1,
-            predecessors=["FDP-08", "FDP-12"], repeat_on_floor=False,
-            duration_method="FIXED", unit_duration=None
+            sub_discipline="FondationsSuperficielles", resource_type="BétonArmé", task_type=TaskType.SUPERVISION,
+            base_duration=1, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4, predecessors=["FDP-08", "FDP-12"], 
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.0, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOF001", wbs_code="1.4.1"
         ),
         BaseTask(
             id="GO-F-02", name="Préparation Plateforme Radier", discipline="GrosŒuvre",
-            sub_discipline="FondationsSuperficielles", resource_type="BétonArmé", task_type="hybrid", base_duration=3,
-            min_equipment_needed={"Compacteur": 1, "Niveleuse": 1}, min_crews_needed=2,
-            predecessors=["GO-F-01"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="FondationsSuperficielles", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Compacteur": 1, "Niveleuse": 1},
+            max_equipment_allowed={"Compacteur": 2, "Niveleuse": 2},
+            predecessors=["GO-F-01"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOF002", wbs_code="1.4.2"
         ),
         BaseTask(
             id="GO-F-03", name="Coffrage Radier", discipline="GrosŒuvre",
-            sub_discipline="FondationsSuperficielles", resource_type="BétonArmé", task_type="hybrid", base_duration=5,
-            min_equipment_needed={"Grue à tour": 1}, min_crews_needed=3,
-            predecessors=["GO-F-02"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="FondationsSuperficielles", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=5, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Grue à tour": 1},
+            max_equipment_allowed={"Grue à tour": 2},
+            predecessors=["GO-F-02"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOF003", wbs_code="1.4.3"
         ),
         BaseTask(
             id="GO-F-04", name="Ferraillage Radier", discipline="GrosŒuvre",
-            sub_discipline="FondationsSuperficielles", resource_type="Ferrailleur", task_type="worker", base_duration=7,
-            min_equipment_needed={"Grue à tour": 1}, min_crews_needed=4,
-            predecessors=["GO-F-03"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="FondationsSuperficielles", resource_type="Ferrailleur", task_type=TaskType.WORKER,
+            base_duration=7, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=4, max_crews_allowed=8,
+            min_equipment_needed={"Grue à tour": 1},
+            max_equipment_allowed={"Grue à tour": 2},
+            predecessors=["GO-F-03"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOF004", wbs_code="1.4.4"
         ),
         BaseTask(
             id="GO-F-05", name="Bétonnage Radier", discipline="GrosŒuvre",
-            sub_discipline="FondationsSuperficielles", resource_type="BétonArmé", task_type="hybrid", base_duration=4,
-            min_equipment_needed={"Pump": 2, "Bétonier": 3}, min_crews_needed=5,
-            predecessors=["GO-F-04"], repeat_on_floor=False,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="FondationsSuperficielles", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=5, max_crews_allowed=10,
+            min_equipment_needed={"Pump": 2, "Bétonier": 3},
+            max_equipment_allowed={"Pump": 4, "Bétonier": 6},
+            predecessors=["GO-F-04"], repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOF005", wbs_code="1.4.5"
         ),
-
-        # SUPERSTRUCTURE
         BaseTask(
             id="GO-S-01", name="Validation Plans Structure EXE", discipline="GrosŒuvre",
-            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type="supervision", base_duration=1,
-            min_equipment_needed={"Grue à tour": 1}, min_crews_needed=2, predecessors=["GO-F-05"],
-            duration_method="FIXED", unit_duration=None
+            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type=TaskType.SUPERVISION,
+            base_duration=1, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4, predecessors=["GO-F-05"],
+            min_equipment_needed={"Grue à tour": 1},
+            max_equipment_allowed={"Grue à tour": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.0, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS001", wbs_code="1.4.6"
         ),
         BaseTask(
             id="GO-S-02", name="Préparation Armatures Poteaux/Voiles", discipline="GrosŒuvre",
-            sub_discipline="StructureBéton", resource_type="Ferrailleur", task_type="worker", base_duration=3,
-            min_equipment_needed={"Grue mobile": 1}, min_crews_needed=3,
-            predecessors=["GO-S-01"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="StructureBéton", resource_type="Ferrailleur", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Grue mobile": 1},
+            max_equipment_allowed={"Grue mobile": 2},
+            predecessors=["GO-S-01"], repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS002", wbs_code="1.4.7"
         ),
         BaseTask(
             id="GO-S-03", name="Coffrage et Pose Armatures Poteaux/Voiles", discipline="GrosŒuvre",
-            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type="hybrid", base_duration=4,
-            min_equipment_needed={"Grue à tour": 1}, min_crews_needed=3,
-            predecessors=["GO-S-02"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Grue à tour": 1},
+            max_equipment_allowed={"Grue à tour": 2},
+            predecessors=["GO-S-02"], repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS003", wbs_code="1.4.8"
         ),
         BaseTask(
             id="GO-S-04", name="Bétonnage Poteaux/Voiles", discipline="GrosŒuvre",
-            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type="hybrid", base_duration=2,
-            min_equipment_needed={"Pump": 1, "Bétonier": 2}, min_crews_needed=3,
-            predecessors=["GO-S-03"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=2, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Pump": 1, "Bétonier": 2},
+            max_equipment_allowed={"Pump": 2, "Bétonier": 4},
+            predecessors=["GO-S-03"], repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS004", wbs_code="1.4.9"
         ),
         BaseTask(
             id="GO-S-05", name="Préparation Armatures Planchers", discipline="GrosŒuvre",
-            sub_discipline="StructureBéton", resource_type="Ferrailleur", task_type="worker", base_duration=4,
-            min_equipment_needed={"Grue à tour": 1}, min_crews_needed=3,
-            predecessors=["GO-S-04"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="StructureBéton", resource_type="Ferrailleur", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Grue à tour": 1},
+            max_equipment_allowed={"Grue à tour": 2},
+            predecessors=["GO-S-04"], repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS005", wbs_code="1.4.10"
         ),
         BaseTask(
             id="GO-S-06", name="Coffrage et Pose Armatures Planchers", discipline="GrosŒuvre",
-            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type="hybrid", base_duration=5,
-            min_equipment_needed={"Grue à tour": 1}, min_crews_needed=3,
-            predecessors=["GO-S-05"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=5, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Grue à tour": 1},
+            max_equipment_allowed={"Grue à tour": 2},
+            predecessors=["GO-S-05"], repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS006", wbs_code="1.4.11"
         ),
         BaseTask(
             id="GO-S-07", name="Bétonnage Planchers", discipline="GrosŒuvre",
-            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type="hybrid", base_duration=3,
-            min_equipment_needed={"Pump": 1, "Bétonier": 2}, min_crews_needed=3,
-            predecessors=["GO-S-06"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Pump": 1, "Bétonier": 2},
+            max_equipment_allowed={"Pump": 2, "Bétonier": 4},
+            predecessors=["GO-S-06"], repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            quality_gate=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS007", wbs_code="1.4.12"
         ),
-
-        # STRUCTURE MÉTALLIQUE
         BaseTask(
             id="GO-S-08", name="Charpente Métallique", discipline="GrosŒuvre",
-            sub_discipline="StructureMétallique", resource_type="Charpentier", task_type="worker", base_duration=8,
-            min_equipment_needed={"Grue à tour": 1}, min_crews_needed=3,
-            predecessors=["GO-S-07"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="StructureMétallique", resource_type="Charpentier", task_type=TaskType.WORKER,
+            base_duration=8, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Grue à tour": 1},
+            max_equipment_allowed={"Grue à tour": 2},
+            predecessors=["GO-S-07"], repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            safety_checkpoint=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS008", wbs_code="1.4.13"
         ),
         BaseTask(
             id="GO-S-09", name="Assemblage Charpente", discipline="GrosŒuvre",
-            sub_discipline="StructureMétallique", resource_type="Charpentier", task_type="worker", base_duration=6,
-            min_equipment_needed={"Grue à tour": 1}, min_crews_needed=2,
-            predecessors=["GO-S-08"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="StructureMétallique", resource_type="Charpentier", task_type=TaskType.WORKER,
+            base_duration=6, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Grue à tour": 1},
+            max_equipment_allowed={"Grue à tour": 2},
+            predecessors=["GO-S-08"], repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            safety_checkpoint=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS009", wbs_code="1.4.14"
         ),
         BaseTask(
             id="GO-S-10", name="Soudure Structure Métallique", discipline="GrosŒuvre",
-            sub_discipline="StructureMétallique", resource_type="Soudeur", task_type="worker", base_duration=4,
-            min_crews_needed=2, predecessors=["GO-S-09"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            sub_discipline="StructureMétallique", resource_type="Soudeur", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            predecessors=["GO-S-09"], repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            safety_checkpoint=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS010", wbs_code="1.4.15"
+        ),
+        BaseTask(
+            id="GO-S-11", name="Structure Façade Portante", discipline="GrosŒuvre",
+            sub_discipline="StructureBéton", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Grue à tour": 1},
+            max_equipment_allowed={"Grue à tour": 2},
+            predecessors=["GO-S-04"], repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="GOS011", wbs_code="1.4.16"
         ),
     ],
 
-    "SecondŒuvre": [
+    "Façade": [
         BaseTask(
-            id="SO-01", name="Maçonnerie", discipline="SecondŒuvre",
-            sub_discipline="Cloisons", resource_type="Maçon", task_type="worker", base_duration=4,
-            min_equipment_needed={"Manito": 1}, min_crews_needed=3,
-            predecessors=["GO-S-07"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            id="FAC-01", name="Échafaudage Façade", discipline="Façade",
+            sub_discipline="Installation", resource_type="Échafaudeur", task_type=TaskType.WORKER,
+            base_duration=5, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Échafaudage": 1, "Nacelle": 1},
+            max_equipment_allowed={"Échafaudage": 2, "Nacelle": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["GO-S-11"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.4, productivity_factor=0.9,
+            safety_checkpoint=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FAC001", wbs_code="1.6.1"
         ),
         BaseTask(
-            id="SO-02", name="Cloisonnement", discipline="SecondŒuvre",
-            sub_discipline="Cloisons", resource_type="Plaquiste", task_type="worker", base_duration=4,
-            min_equipment_needed={"Manito": 1}, min_crews_needed=3,
-            predecessors=["GO-S-07"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            id="FAC-02", name="Isolation Thermique Extérieure (ITE)", discipline="Façade",
+            sub_discipline="Isolation", resource_type="PoseurITE", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.02,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Nacelle": 1},
+            max_equipment_allowed={"Nacelle": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["FAC-01"],
+            weather_sensitive=True,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FAC002", wbs_code="1.6.2"
         ),
         BaseTask(
-            id="SO-03", name="Faux-plafond", discipline="SecondŒuvre",
-            sub_discipline="Faux-plafond", resource_type="Plaquiste", task_type="worker", base_duration=4,
-            min_equipment_needed={"Manito": 1}, min_crews_needed=3,
-            predecessors=["GO-S-07"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            id="FAC-03", name="Revêtement Façade (Enduit)", discipline="Façade",
+            sub_discipline="Finitions", resource_type="Enduiseur", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.015,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Nacelle": 1},
+            max_equipment_allowed={"Nacelle": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["FAC-02"],
+            weather_sensitive=True,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FAC003", wbs_code="1.6.3"
         ),
         BaseTask(
-            id="SO-04", name="Carrelage", discipline="SecondŒuvre",
-            sub_discipline="Revêtements", resource_type="Carreleur-Marbrier", task_type="worker", base_duration=4,
-            min_equipment_needed={"Monte-charge": 1}, min_crews_needed=3,
-            predecessors=["SO-01"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            id="FAC-04", name="Pose Menuiseries Extérieures", discipline="Façade",
+            sub_discipline="Menuiseries", resource_type="Menuisier", task_type=TaskType.HYBRID,
+            base_duration=2, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Nacelle": 1, "Grue mobile": 1},
+            max_equipment_allowed={"Nacelle": 2, "Grue mobile": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["FAC-03"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FAC004", wbs_code="1.6.4"
         ),
         BaseTask(
-            id="SO-05", name="Marbre", discipline="SecondŒuvre",
-            sub_discipline="Revêtements", resource_type="Carreleur-Marbrier", task_type="worker", base_duration=4,
-            min_equipment_needed={"Monte-charge": 1}, min_crews_needed=3,
-            predecessors=["SO-01"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            id="FAC-05", name="Démontage Échafaudage", discipline="Façade",
+            sub_discipline="Installation", resource_type="Échafaudeur", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Nacelle": 1},
+            max_equipment_allowed={"Nacelle": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["FAC-04"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            safety_checkpoint=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="FAC005", wbs_code="1.6.5"
+        ),
+    ],
+
+    "Toiture": [
+        BaseTask(
+            id="TOIT-01", name="Charpente Toiture", discipline="Toiture",
+            sub_discipline="Structure", resource_type="Charpentier", task_type=TaskType.HYBRID,
+            base_duration=6, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Grue mobile": 1},
+            max_equipment_allowed={"Grue mobile": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.ROOFTOP_ONLY,
+            predecessors=["GO-S-10"],
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.5, productivity_factor=1.0,
+            safety_checkpoint=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="TOIT001", wbs_code="1.7.1"
         ),
         BaseTask(
-            id="SO-06", name="Etanchéité Terrasses et Balcons", discipline="SecondŒuvre",
-            sub_discipline="Revêtements", resource_type="Étanchéiste", task_type="worker", base_duration=3,
-            min_crews_needed=2, predecessors=["SO-01"], repeat_on_floor=True,
-            duration_method="FIXED", unit_duration=None
+            id="TOIT-02", name="Étanchéité Toiture", discipline="Toiture",
+            sub_discipline="Étanchéité", resource_type="Étanchéiste", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.01,
+            min_crews_needed=2, max_crews_allowed=4,
+            repeat_on_floor=False, floor_scope=FloorScope.ROOFTOP_ONLY,
+            predecessors=["TOIT-01"],
+            weather_sensitive=True,
+            quality_gate=True,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.4, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="TOIT002", wbs_code="1.7.2"
         ),
         BaseTask(
-            id="SO-07", name="Etanchéité des Sales de Bain", discipline="SecondŒuvre",
-            sub_discipline="Revêtements", resource_type="Étanchéiste", task_type="worker", base_duration=3,
-            min_crews_needed=2, predecessors=["SO-01"], repeat_on_floor=True,
-            duration_method="FIXED", unit_duration=None
+            id="TOIT-03", name="Isolation Toiture", discipline="Toiture",
+            sub_discipline="Isolation", resource_type="Isolateur", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.008,
+            min_crews_needed=2, max_crews_allowed=4,
+            repeat_on_floor=False, floor_scope=FloorScope.ROOFTOP_ONLY,
+            predecessors=["TOIT-02"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="TOIT003", wbs_code="1.7.3"
         ),
         BaseTask(
-            id="SO-08", name="Peinture Intérieure", discipline="SecondŒuvre",
-            sub_discipline="Revêtements", resource_type="Peintre", task_type="worker", base_duration=4,
-            min_crews_needed=2, predecessors=["SO-02"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            id="TOIT-04", name="Pose Couverture (Tuiles/Ardoises)", discipline="Toiture",
+            sub_discipline="Couverture", resource_type="Couvreur", task_type=TaskType.WORKER,
+            base_duration=5, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.012,
+            min_crews_needed=3, max_crews_allowed=6,
+            repeat_on_floor=False, floor_scope=FloorScope.ROOFTOP_ONLY,
+            predecessors=["TOIT-03"],
+            weather_sensitive=True,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.4, productivity_factor=1.0,
+            safety_checkpoint=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="TOIT004", wbs_code="1.7.4"
         ),
         BaseTask(
-            id="SO-09", name="Peinture Extérieure", discipline="SecondŒuvre",
-            sub_discipline="Revêtements", resource_type="Peintre", task_type="worker", base_duration=3,
-            min_equipment_needed={"Nacelle": 1}, min_crews_needed=2,
-            predecessors=["SO-08"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            id="TOIT-05", name="Installation Équipements Toiture", discipline="Toiture",
+            sub_discipline="Équipements", resource_type="Électricien", task_type=TaskType.HYBRID,
+            base_duration=2, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Nacelle": 1},
+            max_equipment_allowed={"Nacelle": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.ROOFTOP_ONLY,
+            predecessors=["TOIT-04"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            safety_checkpoint=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="TOIT005", wbs_code="1.7.5"
         ),
         BaseTask(
-            id="SO-10", name="Installation Ascenseurs", discipline="SecondŒuvre",
-            sub_discipline="Menuiseries", resource_type="Ascensoriste", task_type="worker", base_duration=5,
-            min_crews_needed=2, predecessors=["SO-03"], repeat_on_floor=True,
-            duration_method="RESOURCE_BASED", unit_duration=None
+            id="TOIT-06", name="Systèmes de Drainage Toiture", discipline="Toiture",
+            sub_discipline="Drainage", resource_type="Plombier", task_type=TaskType.WORKER,
+            base_duration=2, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            repeat_on_floor=False, floor_scope=FloorScope.ROOFTOP_ONLY,
+            predecessors=["TOIT-04"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="TOIT006", wbs_code="1.7.6"
+        ),
+    ],
+
+    "Sousol": [
+        BaseTask(
+            id="SS-01", name="Excavation Sous-sol", discipline="Sousol",
+            sub_discipline="Excavation", resource_type="ConducteurEngins", task_type=TaskType.EQUIPMENT,
+            base_duration=8, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.05,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Pelle": 2, "Camion": 3},
+            max_equipment_allowed={"Pelle": 4, "Camion": 6},
+            repeat_on_floor=False, floor_scope=FloorScope.MULTI_BASEMENT, basement_levels=2,
+            predecessors=["TER-03"],
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.6, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="SS001", wbs_code="1.8.1"
         ),
         BaseTask(
-            id="SO-11", name="Nettoyage Final", discipline="SecondŒuvre",
-            sub_discipline="Revêtements", resource_type="Agent de netoyage", task_type="worker", base_duration=2,
-            min_crews_needed=3, predecessors=["SO-09", "SO-10"], repeat_on_floor=True,
-            duration_method="FIXED", unit_duration=None
+            id="SS-02", name="Parois Moulées Sous-sol", discipline="Sousol",
+            sub_discipline="Structure", resource_type="ConducteurEngins", task_type=TaskType.EQUIPMENT,
+            base_duration=10, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Hydrofraise": 1},
+            max_equipment_allowed={"Hydrofraise": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.MULTI_BASEMENT, basement_levels=2,
+            predecessors=["SS-01"],
+            quality_gate=True,
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.5, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="SS002", wbs_code="1.8.2"
+        ),
+        BaseTask(
+            id="SS-03", name="Drainage Sous-sol", discipline="Sousol",
+            sub_discipline="Drainage", resource_type="Draineur", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.02,
+            min_crews_needed=2, max_crews_allowed=4,
+            repeat_on_floor=False, floor_scope=FloorScope.MULTI_BASEMENT, basement_levels=2,
+            predecessors=["SS-02"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="SS003", wbs_code="1.8.3"
+        ),
+        BaseTask(
+            id="SS-04", name="Radier Sous-sol", discipline="Sousol",
+            sub_discipline="Fondations", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=7, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=4, max_crews_allowed=8,
+            min_equipment_needed={"Pump": 2, "Bétonier": 3},
+            max_equipment_allowed={"Pump": 4, "Bétonier": 6},
+            repeat_on_floor=False, floor_scope=FloorScope.MULTI_BASEMENT, basement_levels=2,
+            predecessors=["SS-03"],
+            quality_gate=True,
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.4, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="SS004", wbs_code="1.8.4"
+        ),
+        BaseTask(
+            id="SS-05", name="Voiles Sous-sol", discipline="Sousol",
+            sub_discipline="Structure", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=9, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Pump": 1, "Bétonier": 2},
+            max_equipment_allowed={"Pump": 2, "Bétonier": 4},
+            repeat_on_floor=True, floor_scope=FloorScope.BASEMENT,
+            predecessors=["SS-04"],
+            cross_floor_links=["SS-05"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=0.95,
+            learning_curve_factor=1.01,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="SS005", wbs_code="1.8.5"
+        ),
+        BaseTask(
+            id="SS-06", name="Étanchéité Sous-sol", discipline="Sousol",
+            sub_discipline="Étanchéité", resource_type="Étanchéiste", task_type=TaskType.WORKER,
+            base_duration=5, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.015,
+            min_crews_needed=2, max_crews_allowed=4,
+            repeat_on_floor=True, floor_scope=FloorScope.BASEMENT,
+            predecessors=["SS-05"],
+            quality_gate=True,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=1.01,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="SS006", wbs_code="1.8.6"
+        ),
+        BaseTask(
+            id="SS-07", name="Géomembranes Sous-sol", discipline="Sousol",
+            sub_discipline="Étanchéité", resource_type="Étanchéiste", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.QUANTITY_BASED, unit_duration=0.01,
+            min_crews_needed=2, max_crews_allowed=4,
+            repeat_on_floor=True, floor_scope=FloorScope.BASEMENT,
+            predecessors=["SS-06"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=1.01,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="SS007", wbs_code="1.8.7"
+        ),
+        BaseTask(
+            id="SS-08", name="Dalle Sous-sol", discipline="Sousol",
+            sub_discipline="Structure", resource_type="BétonArmé", task_type=TaskType.HYBRID,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Pump": 1, "Bétonier": 2},
+            max_equipment_allowed={"Pump": 2, "Bétonier": 4},
+            repeat_on_floor=True, floor_scope=FloorScope.BASEMENT,
+            predecessors=["SS-07"],
+            quality_gate=True,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=1.01,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="SS008", wbs_code="1.8.8"
+        ),
+        BaseTask(
+            id="SS-09", name="Finitions Sous-sol", discipline="Sousol",
+            sub_discipline="Finitions", resource_type="Maçon", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            repeat_on_floor=True, floor_scope=FloorScope.BASEMENT,
+            predecessors=["SS-08"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=1.01,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="SS009", wbs_code="1.8.9"
+        ),
+    ],
+
+    "Lots techniques": [
+        BaseTask(
+            id="LT-01", name="Gaine Technique Verticale", discipline="Lots techniques",
+            sub_discipline="Gaines", resource_type="Plombier", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Monte-charge": 1},
+            max_equipment_allowed={"Monte-charge": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["GO-S-07"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="LT001", wbs_code="1.9.1"
+        ),
+        BaseTask(
+            id="LT-02", name="Installation Électricité", discipline="Lots techniques",
+            sub_discipline="Électricité", resource_type="Électricien", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Monte-charge": 1},
+            max_equipment_allowed={"Monte-charge": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["LT-01"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="LT002", wbs_code="1.9.2"
+        ),
+        BaseTask(
+            id="LT-03", name="Installation Plomberie", discipline="Lots techniques",
+            sub_discipline="Plomberie", resource_type="Plombier", task_type=TaskType.WORKER,
+            base_duration=5, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Monte-charge": 1},
+            max_equipment_allowed={"Monte-charge": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["LT-01"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="LT003", wbs_code="1.9.3"
+        ),
+        BaseTask(
+            id="LT-04", name="Installation Chauffage", discipline="Lots techniques",
+            sub_discipline="Chauffage", resource_type="Plombier", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Monte-charge": 1},
+            max_equipment_allowed={"Monte-charge": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["LT-03"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="LT004", wbs_code="1.9.4"
+        ),
+        BaseTask(
+            id="LT-05", name="Installation Climatisation", discipline="Lots techniques",
+            sub_discipline="Climatisation", resource_type="Climaticien", task_type=TaskType.WORKER,
+            base_duration=6, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Monte-charge": 1, "Grue mobile": 1},
+            max_equipment_allowed={"Monte-charge": 2, "Grue mobile": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["LT-04"],
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.4, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="LT005", wbs_code="1.9.5"
+        ),
+        BaseTask(
+            id="LT-06", name="Installation Ventilation", discipline="Lots techniques",
+            sub_discipline="Ventilation", resource_type="Climaticien", task_type=TaskType.WORKER,
+            base_duration=5, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Monte-charge": 1},
+            max_equipment_allowed={"Monte-charge": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["LT-05"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="LT006", wbs_code="1.9.6"
+        ),
+        BaseTask(
+            id="LT-07", name="Installation Ascenseurs", discipline="Lots techniques",
+            sub_discipline="Ascenseurs", resource_type="Ascensoriste", task_type=TaskType.WORKER,
+            base_duration=8, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Monte-charge": 1, "Grue à tour": 1},
+            max_equipment_allowed={"Monte-charge": 2, "Grue à tour": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["GO-S-07"],
+            complexity=TaskComplexity.VERY_COMPLEX, risk_factor=1.5, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="LT007", wbs_code="1.9.7"
+        ),
+        BaseTask(
+            id="LT-08", name="Installation Système Incendie", discipline="Lots techniques",
+            sub_discipline="Incendie", resource_type="Électricien", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Monte-charge": 1},
+            max_equipment_allowed={"Monte-charge": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["LT-02"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="LT008", wbs_code="1.9.8"
+        ),
+        BaseTask(
+            id="LT-09", name="Installation Système Sécurité", discipline="Lots techniques",
+            sub_discipline="Sécurité", resource_type="Électricien", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Monte-charge": 1},
+            max_equipment_allowed={"Monte-charge": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["LT-08"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="LT009", wbs_code="1.9.9"
+        ),
+        BaseTask(
+            id="LT-10", name="Installation Réseaux Informatiques", discipline="Lots techniques",
+            sub_discipline="Informatique", resource_type="Électricien", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Monte-charge": 1},
+            max_equipment_allowed={"Monte-charge": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["LT-09"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="LT010", wbs_code="1.9.10"
+        ),
+    ],
+
+    "Aménagement ext": [
+        BaseTask(
+            id="AEX-01", name="Terrassement Aménagements Extérieurs", discipline="Aménagement ext",
+            sub_discipline="Terrassement", resource_type="ConducteurEngins", task_type=TaskType.EQUIPMENT,
+            base_duration=5, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Chargeuse": 1, "Compacteur": 1},
+            max_equipment_allowed={"Chargeuse": 2, "Compacteur": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["FAC-05"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            weather_sensitive=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AEX001", wbs_code="1.10.1"
+        ),
+        BaseTask(
+            id="AEX-02", name="Réseaux Extérieurs", discipline="Aménagement ext",
+            sub_discipline="Réseaux", resource_type="Plombier", task_type=TaskType.WORKER,
+            base_duration=6, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Pelle": 1},
+            max_equipment_allowed={"Pelle": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["AEX-01"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AEX002", wbs_code="1.10.2"
+        ),
+        BaseTask(
+            id="AEX-03", name="Voirie et Accès", discipline="Aménagement ext",
+            sub_discipline="Voirie", resource_type="Maçon", task_type=TaskType.HYBRID,
+            base_duration=7, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=4, max_crews_allowed=8,
+            min_equipment_needed={"Chargeuse": 1, "Compacteur": 1, "Bétonier": 1},
+            max_equipment_allowed={"Chargeuse": 2, "Compacteur": 2, "Bétonier": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["AEX-02"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AEX003", wbs_code="1.10.3"
+        ),
+        BaseTask(
+            id="AEX-04", name="Parking et Stationnement", discipline="Aménagement ext",
+            sub_discipline="Parking", resource_type="Maçon", task_type=TaskType.HYBRID,
+            base_duration=8, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Chargeuse": 1, "Compacteur": 1, "Bétonier": 1},
+            max_equipment_allowed={"Chargeuse": 2, "Compacteur": 2, "Bétonier": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["AEX-03"],
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AEX004", wbs_code="1.10.4"
+        ),
+        BaseTask(
+            id="AEX-05", name="Clôtures et Mur de Soutènement", discipline="Aménagement ext",
+            sub_discipline="Clôtures", resource_type="Maçon", task_type=TaskType.WORKER,
+            base_duration=5, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Grue mobile": 1},
+            max_equipment_allowed={"Grue mobile": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["AEX-04"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AEX005", wbs_code="1.10.5"
+        ),
+        BaseTask(
+            id="AEX-06", name="Éclairage Extérieur", discipline="Aménagement ext",
+            sub_discipline="Éclairage", resource_type="Électricien", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Petit engin": 1},
+            max_equipment_allowed={"Petit engin": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["AEX-05"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AEX006", wbs_code="1.10.6"
+        ),
+        BaseTask(
+            id="AEX-07", name="Plantation et Végétalisation", discipline="Aménagement ext",
+            sub_discipline="Plantation", resource_type="Jardinier", task_type=TaskType.WORKER,
+            base_duration=6, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Petit engin": 1},
+            max_equipment_allowed={"Petit engin": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["AEX-06"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            weather_sensitive=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AEX007", wbs_code="1.10.7"
+        ),
+        BaseTask(
+            id="AEX-08", name="Mobilier Urbain", discipline="Aménagement ext",
+            sub_discipline="Mobilier", resource_type="Menuisier", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Grue mobile": 1},
+            max_equipment_allowed={"Grue mobile": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["AEX-07"],
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.0, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AEX008", wbs_code="1.10.8"
+        ),
+        BaseTask(
+            id="AEX-09", name="Nettoyage Final Extérieur", discipline="Aménagement ext",
+            sub_discipline="Nettoyage", resource_type="Agent de netoyage", task_type=TaskType.WORKER,
+            base_duration=2, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Chargeuse": 1},
+            max_equipment_allowed={"Chargeuse": 2},
+            repeat_on_floor=False, floor_scope=FloorScope.NONE,
+            predecessors=["AEX-08"],
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.0, productivity_factor=1.0,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AEX009", wbs_code="1.10.9"
+        ),
+    ],
+
+    "Aménagement int": [
+        BaseTask(
+            id="AIN-01", name="Maçonnerie Intérieure", discipline="Aménagement int",
+            sub_discipline="Cloisons", resource_type="Maçon", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Manito": 1},
+            max_equipment_allowed={"Manito": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["GO-S-07"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN001", wbs_code="1.11.1"
+        ),
+        BaseTask(
+            id="AIN-02", name="Cloisonnement Intérieur", discipline="Aménagement int",
+            sub_discipline="Cloisons", resource_type="Plaquiste", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Manito": 1},
+            max_equipment_allowed={"Manito": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["GO-S-07"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN002", wbs_code="1.11.2"
+        ),
+        BaseTask(
+            id="AIN-03", name="Faux-plafond Intérieur", discipline="Aménagement int",
+            sub_discipline="Faux-plafond", resource_type="Plaquiste", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Manito": 1},
+            max_equipment_allowed={"Manito": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["GO-S-07"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN003", wbs_code="1.11.3"
+        ),
+        BaseTask(
+            id="AIN-04", name="Carrelage Intérieur", discipline="Aménagement int",
+            sub_discipline="Revêtements", resource_type="Carreleur-Marbrier", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Monte-charge": 1},
+            max_equipment_allowed={"Monte-charge": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["AIN-01"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN004", wbs_code="1.11.4"
+        ),
+        BaseTask(
+            id="AIN-05", name="Marbre Intérieur", discipline="Aménagement int",
+            sub_discipline="Revêtements", resource_type="Carreleur-Marbrier", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6,
+            min_equipment_needed={"Monte-charge": 1},
+            max_equipment_allowed={"Monte-charge": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["AIN-01"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN005", wbs_code="1.11.5"
+        ),
+        BaseTask(
+            id="AIN-06", name="Etanchéité Terrasses et Balcons Intérieurs", discipline="Aménagement int",
+            sub_discipline="Revêtements", resource_type="Étanchéiste", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4, predecessors=["AIN-01"], 
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            weather_sensitive=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN006", wbs_code="1.11.6"
+        ),
+        BaseTask(
+            id="AIN-07", name="Etanchéité des Sales de Bain Intérieures", discipline="Aménagement int",
+            sub_discipline="Revêtements", resource_type="Étanchéiste", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4, predecessors=["AIN-01"], 
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN007", wbs_code="1.11.7"
+        ),
+        BaseTask(
+            id="AIN-08", name="Peinture Intérieure", discipline="Aménagement int",
+            sub_discipline="Revêtements", resource_type="Peintre", task_type=TaskType.WORKER,
+            base_duration=4, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4, predecessors=["AIN-02"], 
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.1, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN008", wbs_code="1.11.8"
+        ),
+        BaseTask(
+            id="AIN-09", name="Peinture Extérieure", discipline="Aménagement int",
+            sub_discipline="Revêtements", resource_type="Peintre", task_type=TaskType.WORKER,
+            base_duration=3, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4,
+            min_equipment_needed={"Nacelle": 1},
+            max_equipment_allowed={"Nacelle": 2},
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            predecessors=["AIN-08"],
+            complexity=TaskComplexity.MEDIUM, risk_factor=1.2, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            weather_sensitive=True,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN009", wbs_code="1.11.9"
+        ),
+        BaseTask(
+            id="AIN-10", name="Installation Ascenseurs Intérieurs", discipline="Aménagement int",
+            sub_discipline="Menuiseries", resource_type="Ascensoriste", task_type=TaskType.WORKER,
+            base_duration=5, duration_method=DurationMethod.RESOURCE_BASED, unit_duration=1,
+            min_crews_needed=2, max_crews_allowed=4, predecessors=["AIN-03"], 
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.COMPLEX, risk_factor=1.3, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN010", wbs_code="1.11.10"
+        ),
+        BaseTask(
+            id="AIN-11", name="Nettoyage Final Intérieur", discipline="Aménagement int",
+            sub_discipline="Revêtements", resource_type="Agent de netoyage", task_type=TaskType.WORKER,
+            base_duration=2, duration_method=DurationMethod.FIXED, unit_duration=1,
+            min_crews_needed=3, max_crews_allowed=6, predecessors=["AIN-09", "AIN-10"], 
+            repeat_on_floor=True, floor_scope=FloorScope.ALL,
+            complexity=TaskComplexity.SIMPLE, risk_factor=1.0, productivity_factor=1.0,
+            learning_curve_factor=0.98,
+            constraints=["start_no_earlier"], calendar_id="default",
+            cost_code="AIN011", wbs_code="1.11.11"
         ),
     ]
 }

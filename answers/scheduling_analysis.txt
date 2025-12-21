@@ -8,7 +8,7 @@ Below is a concrete, prioritized checklist of fixes and refactors, based on the 
 **Problem:** Some code uses `SessionStateManager`, some uses `st.session_state` directly (especially in monitoring pages and zone_sequence_tab). This breaks the “single source of truth” idea and makes bugs likely.
 
 **Fixes:**
-1. In `monitoring_pages/progress_monitoring.py`:
+1. In `monitoring_pages/workweek.py`:
    - Replace:
      ```python
      st.session_state.actual_progress = actual_progress_df

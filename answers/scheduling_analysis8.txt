@@ -1,0 +1,1347 @@
+Below is a structured design and change plan, followed by concrete file contents for new modules and for existing modules that need major updates. For other files, I’ll describe the required changes precisely so you can implement them.
+
+I’ll keep the planning-compiler philosophy and reuse as much of the current engine as possible.
+
+---
+
+## 1. New Core Abstractions
+
+### 1.1 New enums and models (domain_models.py)
+
+Add these to `defaults/domain_models.py` (near the top, with other enums):
+
+```python
+class ProjectType(Enum):
+    BUILDING = "building"
+    ROAD = "road"
+    BRIDGE = "bridge"
+    LINEAR_INFRA = "linear_infra"
+    GENERIC_CIVIL = "generic_civil"
+
+
+class RegionType(Enum):
+    COURANT = "courant"      # main body
+    FACADE = "façade"
+    TOITURE = "toiture"
+    SOUSOL = "sousol"
+    EXTERIEUR = "exterieur"  # external works, roads, etc.
+```
+
+Add a generic `Location` dataclass (new, below `TaskStatus` and before `BaseTask`):
+
+```python
+@dataclass(frozen=True)
+class Location:
+    """
+    Generic spatial unit for all project types.
+
+    Examples:
+      BUILDING:
+        primary   = "ZoneA"
+        secondary = 3
+        label     = "L3"
+        region    = RegionType.COURANT
+
+      ROAD:
+        primary   = "Section1"
+        secondary = 5
+        label     = "0+500–0+600"
+        region    = RegionType.EXTERIEUR
+    """
+    primary: str
+    secondary: int
+    label: str
+    region: RegionType = RegionType.COURANT
+```
+
+Extend `Task` to carry a `location` and `region` explicitly (keep backward compatibility with `zone`/`floor`):
+
+Change `Task` definition to:
+
+```python
+@dataclass
+class Task:
+    """Enhanced Task for Primavera-level scheduling"""
+    id: str
+    base_id: str
+    name: str
+    discipline: str
+    sub_discipline: str
+
+    # Legacy spatial fields (kept for compatibility with existing UI/exports)
+    zone: str
+    floor: int
+
+    # New generic spatial model
+    location: Optional[Location] = None
+    region: RegionType = RegionType.COURANT
+
+    base_duration: int
+    duration_method: DurationMethod
+    unit_duration: Optional[int]
+    resource_type: str
+    task_type: TaskType
+    min_crews_needed: int
+    max_crews_allowed: int
+    min_equipment_needed: Dict[str, int]
+    max_equipment_allowed: Dict[str, int]
+    predecessors: List[str]
+    successor_tasks: List[str] = field(default_factory=list)
+    cross_floor_links: List[str] = field(default_factory=list)
+    quantity: float = 0.0
+    allocated_crews: int = 0
+    allocated_equipment: Dict[str, int] = field(default_factory=dict)
+    status: TaskStatus = TaskStatus.PLANNED
+    risk_factor: float = 1.0
+    learning_curve_factor: float = 1.0
+    productivity_factor: float = 1.0
+    delay: int = 0
+    weather_sensitive: bool = False
+    quality_gate: bool = False
+    safety_checkpoint: bool = False
+    included: bool = True
+    constraints: List[str] = field(default_factory=list)
+    calendar_id: str = "default"
+    cost_code: str = ""
+    wbs_code: str = ""
+    floor_label: str = ""  # B1, B2, GF, L1, L2, Roof, etc.
+    actual_start: Optional[datetime] = None
+    actual_end: Optional[datetime] = None
+    actual_duration: Optional[int] = None
+    percent_complete: float = 0.0
+    early_start: Optional[datetime] = None
+    early_finish: Optional[datetime] = None
+    late_start: Optional[datetime] = None
+    late_finish: Optional[datetime] = None
+    total_float: float = 0.0
+    free_float: float = 0.0
+    is_critical: bool = False
+```
+
+> Note: existing code that instantiates `Task` must now pass `location` and `region` (or rely on defaults). I’ll show that in the updated `TaskGenerator`.
+
+---
+
+## 2. New spatial utilities module
+
+### 2.1 New file: `planning_engine/spatial_utils.py`
+
+Create this new file:
+
+```python
+# planning_engine/spatial_utils.py
+
+"""
+Generic spatial utilities for civil projects.
+
+Unifies:
+- Building floors (zone + floor)
+- Road chainages / segments
+- Bridge spans / piers
+- Generic civil location units
+
+Core concepts:
+- LocationModel: knows how to generate Location units for a project type.
+- Region assignment: façade / toiture / sousol / exterieur / courant.
+"""
+
+from dataclasses import dataclass
+from typing import List, Dict, Optional, Callable
+import logging
+
+from defaults.domain_models import Location, RegionType, ProjectType
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class LocationAxisConfig:
+    """
+    Configuration for the spatial axis of a project.
+
+    For BUILDING:
+      primary_axis_name   = "Zone"
+      secondary_axis_name = "Floor"
+      primary_units       = ["ZoneA", "ZoneB"]
+      secondary_min       = -2
+      secondary_max       = 10
+
+    For ROAD:
+      primary_axis_name   = "Section"
+      secondary_axis_name = "SegmentIndex"
+      primary_units       = ["Section1"]
+      secondary_min       = 0
+      secondary_max       = 20
+    """
+    primary_axis_name: str
+    secondary_axis_name: str
+    primary_units: List[str]
+    secondary_min: int
+    secondary_max: int
+
+
+class LocationModel:
+    """
+    Generic location model for a project.
+
+    Responsibilities:
+    - Generate Location units for a given project type.
+    - Provide human-readable labels.
+    - Assign regions (courant, façade, toiture, sousol, exterieur).
+    """
+
+    def __init__(
+        self,
+        project_type: ProjectType,
+        axis_config: LocationAxisConfig,
+        region_rules: Optional[Callable[[str, int], RegionType]] = None,
+    ):
+        self.project_type = project_type
+        self.axis_config = axis_config
+        self.region_rules = region_rules or self._default_region_rules
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def generate_locations(self) -> List[Location]:
+        """
+        Generate all Location units for this project.
+
+        For BUILDING:
+          - primary = zone
+          - secondary = floor
+          - label = GF, L1, B1, Roof, etc.
+
+        For ROAD:
+          - primary = section
+          - secondary = segment index
+          - label = chainage-like string (0+000–0+050, etc.) [simplified]
+        """
+        locations: List[Location] = []
+
+        for primary in self.axis_config.primary_units:
+            for sec in range(self.axis_config.secondary_min, self.axis_config.secondary_max + 1):
+                label = self._make_label(primary, sec)
+                region = self.region_rules(primary, sec)
+                locations.append(Location(primary=primary, secondary=sec, label=label, region=region))
+
+        logger.info(
+            "Generated %d locations for project_type=%s",
+            len(locations),
+            self.project_type.value,
+        )
+        return locations
+
+    # ------------------------------------------------------------------
+    # Label & region helpers
+    # ------------------------------------------------------------------
+
+    def _make_label(self, primary: str, secondary: int) -> str:
+        """Create a human-readable label depending on project type."""
+        if self.project_type == ProjectType.BUILDING:
+            return self._building_floor_label(secondary)
+        elif self.project_type in (ProjectType.ROAD, ProjectType.LINEAR_INFRA):
+            return self._linear_segment_label(secondary)
+        elif self.project_type == ProjectType.BRIDGE:
+            return self._bridge_segment_label(secondary)
+        else:
+            # Generic: primary-secondary
+            return f"{primary}-{secondary}"
+
+    @staticmethod
+    def _building_floor_label(floor: int) -> str:
+        if floor == 0:
+            return "GF"
+        if floor < 0:
+            return f"B{abs(floor)}"
+        return f"L{floor}"
+
+    @staticmethod
+    def _linear_segment_label(index: int, segment_length_m: int = 50) -> str:
+        """
+        Very simple chainage-like label: 0+000–0+050, 0+050–0+100, etc.
+        """
+        start_m = index * segment_length_m
+        end_m = (index + 1) * segment_length_m
+        return f"{start_m//1000}+{start_m%1000:03d}–{end_m//1000}+{end_m%1000:03d}"
+
+    @staticmethod
+    def _bridge_segment_label(index: int) -> str:
+        return f"Span{index}"
+
+    def _default_region_rules(self, primary: str, secondary: int) -> RegionType:
+        """
+        Default region assignment.
+
+        BUILDING:
+          - floors < 0  -> SOUSOL
+          - top floor   -> TOITURE
+          - others      -> COURANT
+
+        ROAD / LINEAR_INFRA:
+          - EXTERIEUR
+
+        BRIDGE:
+          - COURANT (can be refined later)
+        """
+        if self.project_type == ProjectType.BUILDING:
+            if secondary < 0:
+                return RegionType.SOUSOL
+            # We don't know max floor here; caller can override region_rules if needed.
+            return RegionType.COURANT
+
+        if self.project_type in (ProjectType.ROAD, ProjectType.LINEAR_INFRA):
+            return RegionType.EXTERIEUR
+
+        if self.project_type == ProjectType.BRIDGE:
+            return RegionType.COURANT
+
+        return RegionType.COURANT
+```
+
+---
+
+## 3. Method-based default base tasks
+
+### 3.1 New YAML-based base task storage
+
+Create a new directory:
+
+```text
+defaults/base_tasks/
+    building_post_tension.yml
+    building_beton_arme.yml
+    road.yml
+    bridge.yml
+    linear_infra.yml
+```
+
+Each YAML file will define a list of base tasks in a simplified schema that you map to `BaseTask`. For the prototype, you can start by exporting subsets of the existing `BASE_TASKS` into YAML.
+
+Example minimal `defaults/base_tasks/building_beton_arme.yml`:
+
+```yaml
+project_type: building
+method: beton_arme
+disciplines:
+  - name: GrosŒuvre
+    tasks:
+      - id: GO-S-01
+        name: Validation Plans Structure EXE
+        discipline: GrosŒuvre
+        sub_discipline: StructureBéton
+        base_duration: 1
+        duration_method: FIXED
+        unit_duration: 1
+        resource_type: BétonArmé
+        task_type: SUPERVISION
+        min_crews_needed: 1
+        max_crews_allowed: 4
+        predecessors: []
+        cross_floor_links: []
+        repeat_on_floor: true
+        floor_scope: all
+        basement_levels: 0
+        delay: 0
+        weather_sensitive: false
+        quality_gate: false
+        safety_checkpoint: false
+        included: true
+        complexity: medium
+        risk_factor: 1.0
+        learning_curve_factor: 1.0
+        productivity_factor: 1.0
+        constraints: []
+        calendar_id: default
+        cost_code: GOF001
+        wbs_code: 1.4.1
+      # ... add more tasks
+```
+
+You don’t need to fully populate all YAMLs now; the important part is the loader abstraction.
+
+### 3.2 New loader: `defaults/base_task_loader.py`
+
+Create this new file:
+
+```python
+# defaults/base_task_loader.py
+
+"""
+Loader for method-based default BaseTasks from YAML files.
+
+Files:
+  defaults/base_tasks/building_post_tension.yml
+  defaults/base_tasks/building_beton_arme.yml
+  defaults/base_tasks/road.yml
+  defaults/base_tasks/bridge.yml
+  defaults/base_tasks/linear_infra.yml
+"""
+
+from pathlib import Path
+from typing import Dict, List
+import yaml
+import logging
+
+from defaults.domain_models import BaseTask, DurationMethod, TaskType, FloorScope, TaskComplexity, ProjectType
+
+logger = logging.getLogger(__name__)
+
+BASE_DIR = Path(__file__).parent
+BASE_TASKS_DIR = BASE_DIR / "base_tasks"
+
+
+class BaseTaskLoader:
+    """
+    Load default BaseTasks for a given project type and construction method.
+    """
+
+    # Map (project_type, method_key) -> filename
+    FILE_MAP = {
+        (ProjectType.BUILDING, "post_tension"): "building_post_tension.yml",
+        (ProjectType.BUILDING, "beton_arme"): "building_beton_arme.yml",
+        (ProjectType.ROAD, "default"): "road.yml",
+        (ProjectType.BRIDGE, "default"): "bridge.yml",
+        (ProjectType.LINEAR_INFRA, "default"): "linear_infra.yml",
+    }
+
+    @classmethod
+    def load_base_tasks(cls, project_type: ProjectType, method_key: str) -> Dict[str, BaseTask]:
+        """
+        Load BaseTasks for given project_type and method_key.
+
+        Returns:
+            Dict[task_id, BaseTask]
+        """
+        filename = cls._resolve_filename(project_type, method_key)
+        if not filename:
+            logger.warning("No base task file configured for project_type=%s, method=%s",
+                           project_type.value, method_key)
+            return {}
+
+        path = BASE_TASKS_DIR / filename
+        if not path.exists():
+            logger.error("Base task file not found: %s", path)
+            return {}
+
+        with path.open("r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+
+        tasks: Dict[str, BaseTask] = {}
+        for disc in data.get("disciplines", []):
+            for t in disc.get("tasks", []):
+                try:
+                    bt = cls._parse_base_task(t)
+                    tasks[bt.id] = bt
+                except Exception as e:
+                    logger.warning("Failed to parse base task %s: %s", t.get("id"), e)
+
+        logger.info("Loaded %d base tasks from %s", len(tasks), path.name)
+        return tasks
+
+    @classmethod
+    def _resolve_filename(cls, project_type: ProjectType, method_key: str) -> str:
+        key = (project_type, method_key)
+        if key in cls.FILE_MAP:
+            return cls.FILE_MAP[key]
+        # Fallback to "default" for non-building types
+        key_default = (project_type, "default")
+        return cls.FILE_MAP.get(key_default, "")
+
+    @staticmethod
+    def _parse_base_task(d: dict) -> BaseTask:
+        """Map YAML dict to BaseTask."""
+        dm = DurationMethod[d.get("duration_method", "FIXED").upper()]
+        tt = TaskType[d.get("task_type", "WORKER").upper()]
+        fs = FloorScope(d.get("floor_scope", "all"))
+        cx = TaskComplexity[d.get("complexity", "medium").upper()]
+
+        return BaseTask(
+            id=str(d["id"]),
+            name=str(d.get("name", d["id"])),
+            discipline=str(d.get("discipline", "General")),
+            sub_discipline=str(d.get("sub_discipline", "General")),
+            base_duration=int(d.get("base_duration", 1)),
+            duration_method=dm,
+            unit_duration=d.get("unit_duration"),
+            resource_type=str(d.get("resource_type", "worker")),
+            task_type=tt,
+            min_crews_needed=int(d.get("min_crews_needed", 1)),
+            max_crews_allowed=int(d.get("max_crews_allowed", 25)),
+            min_equipment_needed=d.get("min_equipment_needed", {}) or {},
+            max_equipment_allowed=d.get("max_equipment_allowed", {}) or {},
+            predecessors=d.get("predecessors", []) or [],
+            successor_tasks=d.get("successor_tasks", []) or [],
+            cross_floor_links=d.get("cross_floor_links", []) or [],
+            repeat_on_floor=bool(d.get("repeat_on_floor", True)),
+            floor_scope=fs,
+            basement_levels=int(d.get("basement_levels", 0)),
+            delay=int(d.get("delay", 0)),
+            weather_sensitive=bool(d.get("weather_sensitive", False)),
+            quality_gate=bool(d.get("quality_gate", False)),
+            safety_checkpoint=bool(d.get("safety_checkpoint", False)),
+            included=bool(d.get("included", True)),
+            complexity=cx,
+            risk_factor=float(d.get("risk_factor", 1.0)),
+            learning_curve_factor=float(d.get("learning_curve_factor", 1.0)),
+            productivity_factor=float(d.get("productivity_factor", 1.0)),
+            constraints=d.get("constraints", []) or [],
+            calendar_id=str(d.get("calendar_id", "default")),
+            cost_code=str(d.get("cost_code", "")),
+            wbs_code=str(d.get("wbs_code", "")),
+        )
+```
+
+---
+
+## 4. ProjectManager: project type, method, and locations
+
+### 4.1 Extend DEFAULT_PROJECT_STRUCTURE (project_manager.py)
+
+In `ProjectManager.DEFAULT_PROJECT_STRUCTURE`, add:
+
+```python
+        "basic_info": {
+            "project_name": "",
+            "start_date": None,
+            "client_name": "",
+            "description": "",
+            "created_at": None,
+            "updated_at": None,
+            "version": "1.0",
+            "project_type": ProjectType.BUILDING.value,   # NEW
+            "construction_method": "beton_arme",          # NEW (for buildings)
+        },
+        # ...
+        "spatial_model": {
+            # For BUILDING: zones + floors (legacy)
+            # For ROAD/BRIDGE/LINEAR: sections + segments
+            "axis_config": None,          # serialized LocationAxisConfig
+            "locations": None,            # cached list of Location (optional)
+        },
+```
+
+Import enums at top:
+
+```python
+from defaults.domain_models import TaskType, DurationMethod, ProjectType, Location
+from planning_engine.spatial_utils import LocationAxisConfig, LocationModel
+from defaults.base_task_loader import BaseTaskLoader
+```
+
+### 4.2 New helpers in ProjectManager
+
+Add methods:
+
+```python
+    @staticmethod
+    def get_project_type(project_name: Optional[str] = None) -> ProjectType:
+        project = ProjectManager.get_or_create_active_project() if project_name is None else ProjectManager.get_project(project_name)
+        basic = project.get("basic_info", {})
+        pt_str = basic.get("project_type", ProjectType.BUILDING.value)
+        try:
+            return ProjectType(pt_str)
+        except ValueError:
+            return ProjectType.BUILDING
+
+    @staticmethod
+    def get_construction_method(project_name: Optional[str] = None) -> str:
+        project = ProjectManager.get_or_create_active_project() if project_name is None else ProjectManager.get_project(project_name)
+        basic = project.get("basic_info", {})
+        return basic.get("construction_method", "beton_arme")
+
+    @staticmethod
+    def get_location_axis_config(project_name: Optional[str] = None) -> LocationAxisConfig:
+        """
+        Derive LocationAxisConfig from project data.
+
+        For BUILDING, we map zone_floors to primary_units and floor range.
+        For ROAD/BRIDGE/LINEAR, we will use a simple default for now.
+        """
+        project = ProjectManager.get_or_create_active_project() if project_name is None else ProjectManager.get_project(project_name)
+        pt = ProjectManager.get_project_type(project_name)
+        spatial = project.get("spatial_model", {})
+        axis_cfg = spatial.get("axis_config")
+
+        if axis_cfg:
+            # Already stored as dict
+            return LocationAxisConfig(
+                primary_axis_name=axis_cfg["primary_axis_name"],
+                secondary_axis_name=axis_cfg["secondary_axis_name"],
+                primary_units=axis_cfg["primary_units"],
+                secondary_min=int(axis_cfg["secondary_min"]),
+                secondary_max=int(axis_cfg["secondary_max"]),
+            )
+
+        if pt == ProjectType.BUILDING:
+            zone_floors = project.get("zone_floors", {})
+            if not zone_floors:
+                return LocationAxisConfig(
+                    primary_axis_name="Zone",
+                    secondary_axis_name="Floor",
+                    primary_units=[],
+                    secondary_min=0,
+                    secondary_max=0,
+                )
+            primary_units = list(zone_floors.keys())
+            min_floor = 0
+            max_floor = max(int(v) for v in zone_floors.values())
+            return LocationAxisConfig(
+                primary_axis_name="Zone",
+                secondary_axis_name="Floor",
+                primary_units=primary_units,
+                secondary_min=min_floor,
+                secondary_max=max_floor,
+            )
+
+        # Simple defaults for non-building (can be refined later)
+        if pt == ProjectType.ROAD:
+            return LocationAxisConfig(
+                primary_axis_name="Section",
+                secondary_axis_name="Segment",
+                primary_units=["Section1"],
+                secondary_min=0,
+                secondary_max=20,
+            )
+
+        if pt == ProjectType.BRIDGE:
+            return LocationAxisConfig(
+                primary_axis_name="SpanGroup",
+                secondary_axis_name="SpanIndex",
+                primary_units=["MainSpan"],
+                secondary_min=0,
+                secondary_max=10,
+            )
+
+        if pt == ProjectType.LINEAR_INFRA:
+            return LocationAxisConfig(
+                primary_axis_name="Section",
+                secondary_axis_name="Segment",
+                primary_units=["Line1"],
+                secondary_min=0,
+                secondary_max=20,
+            )
+
+        # GENERIC_CIVIL
+        return LocationAxisConfig(
+            primary_axis_name="Zone",
+            secondary_axis_name="Index",
+            primary_units=["Area1"],
+            secondary_min=0,
+            secondary_max=0,
+        )
+
+    @staticmethod
+    def get_locations(project_name: Optional[str] = None) -> List[Location]:
+        """
+        Generate or return cached Location units for the project.
+        """
+        project = ProjectManager.get_or_create_active_project() if project_name is None else ProjectManager.get_project(project_name)
+        pt = ProjectManager.get_project_type(project_name)
+        axis_cfg = ProjectManager.get_location_axis_config(project_name)
+
+        model = LocationModel(pt, axis_cfg)
+        locations = model.generate_locations()
+
+        # Cache in project.spatial_model.locations as simple dicts (for JSON)
+        project.setdefault("spatial_model", {})
+        project["spatial_model"]["axis_config"] = {
+            "primary_axis_name": axis_cfg.primary_axis_name,
+            "secondary_axis_name": axis_cfg.secondary_axis_name,
+            "primary_units": axis_cfg.primary_units,
+            "secondary_min": axis_cfg.secondary_min,
+            "secondary_max": axis_cfg.secondary_max,
+        }
+        project["spatial_model"]["locations"] = [
+            {
+                "primary": loc.primary,
+                "secondary": loc.secondary,
+                "label": loc.label,
+                "region": loc.region.value,
+            }
+            for loc in locations
+        ]
+        ProjectManager.save_project(project["basic_info"]["project_name"], project)
+        return locations
+
+    @staticmethod
+    def get_default_base_tasks_for_project(project_name: Optional[str] = None) -> Dict[str, BaseTask]:
+        """
+        Load method-based default BaseTasks for the project.
+        """
+        pt = ProjectManager.get_project_type(project_name)
+        method = ProjectManager.get_construction_method(project_name)
+        return BaseTaskLoader.load_base_tasks(pt, method)
+```
+
+> This gives the planning engine a single entry point to get locations and default base tasks.
+
+---
+
+## 5. TaskGenerator: move to Location-based logic
+
+### 5.1 Major update to `planning_engine/task_generator.py`
+
+Key changes:
+
+- Use `Location` instead of `zone` + `floor` internally.
+- Accept `locations: List[Location]` instead of `zones_floors`.
+- Still expose a compatibility path for building projects (mapping zone/floor to Location).
+- Use region to filter which base tasks apply (e.g., façade tasks only in façade regions).
+
+Below is the updated core of `TaskGenerator`. I’ll show only the parts that change significantly; you can replace the existing class with this version (it keeps most of your logic but generalizes spatial handling).
+
+```python
+# planning_engine/task_generator.py
+
+"""
+Enhanced Task Generator with generic Location model and method-based defaults.
+"""
+
+import logging
+from typing import Dict, List, Set, Optional, Any, Tuple
+import pandas as pd
+import ast
+
+from defaults.domain_models import (
+    Task,
+    BaseTask,
+    TaskType,
+    TaskStatus,
+    DurationMethod,
+    FloorScope,
+    Location,
+    RegionType,
+)
+from utils.file_utils import FileHandler
+from services.project_manager import ProjectManager
+
+logger = logging.getLogger(__name__)
+
+
+class TaskGenerator:
+    """Professional task generator with generic Location support"""
+
+    # ------------------------------------------------------------------
+    # PUBLIC ENTRY POINTS
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def generate_tasks(
+        base_tasks_dict: Dict[str, BaseTask],
+        locations: List[Location],
+        discipline_location_cfg: Optional[Dict[str, List[List[str]]]] = None,
+        location_discipline_exclusions: Optional[Dict[str, List[str]]] = None,
+        quantity_matrix: Optional[Dict] = None,
+        project_config: Optional[Dict] = None,
+    ) -> List[Task]:
+        """
+        Expand BaseTasks into concrete Task objects using generic Location units.
+
+        discipline_location_cfg:
+            {discipline: [[primary1, primary2], [primary3]]}
+            (same idea as zone groups, but on primary axis)
+
+        location_discipline_exclusions:
+            {primary: [discipline1, discipline2]}
+
+        quantity_matrix:
+            {base_id: {secondary: {primary: quantity}}}
+            (compatible with existing quantity template: Floor -> secondary, Zone -> primary)
+
+        project_config:
+            used for acceleration factors, etc.
+        """
+        discipline_location_cfg = discipline_location_cfg or {}
+        location_discipline_exclusions = location_discipline_exclusions or {}
+        quantity_matrix = quantity_matrix or {}
+        project_config = project_config or {}
+
+        # Generate combinations
+        combinations = TaskGenerator.generate_task_combinations(
+            base_tasks_dict=base_tasks_dict,
+            locations=locations,
+            discipline_location_cfg=discipline_location_cfg,
+            location_discipline_exclusions=location_discipline_exclusions,
+            include_all_combinations=False,
+        )
+
+        if not combinations:
+            logger.warning("No task combinations generated")
+            return []
+
+        tasks = TaskGenerator._create_tasks_from_combinations(
+            combinations=combinations,
+            quantity_matrix=quantity_matrix,
+            discipline_location_cfg=discipline_location_cfg,
+            project_config=project_config,
+        )
+
+        TaskGenerator._compute_dependencies(tasks, base_tasks_dict, discipline_location_cfg)
+        TaskGenerator._log_generation_statistics(tasks, quantity_matrix, location_discipline_exclusions)
+        return tasks
+
+    @staticmethod
+    def generate_task_combinations(
+        base_tasks_dict: Dict[str, BaseTask],
+        locations: List[Location],
+        discipline_location_cfg: Optional[Dict[str, List[List[str]]]] = None,
+        location_discipline_exclusions: Optional[Dict[str, List[str]]] = None,
+        include_all_combinations: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """
+        Generate task combinations (BaseTask x Location) with floor-scope / region support.
+
+        Args:
+            base_tasks_dict: {base_id: BaseTask}
+            locations: list of Location units
+            discipline_location_cfg: {discipline: [[primary1, primary2], [primary3]]}
+            location_discipline_exclusions: {primary: [discipline1, discipline2]}
+            include_all_combinations: if False, skip BaseTasks with included=False
+
+        Returns:
+            List of dicts with:
+              - base_id
+              - discipline
+              - location (Location)
+              - floor_scope
+              - base_task
+        """
+        discipline_location_cfg = discipline_location_cfg or {}
+        location_discipline_exclusions = location_discipline_exclusions or {}
+        combinations: List[Dict[str, Any]] = []
+
+        logger.info("Generating task combinations for %d base tasks and %d locations",
+                    len(base_tasks_dict), len(locations))
+
+        for base_id, base_task in base_tasks_dict.items():
+            if not getattr(base_task, "included", True) and not include_all_combinations:
+                continue
+
+            discipline = base_task.discipline
+
+            # Determine which primaries are allowed for this discipline
+            allowed_primaries = TaskGenerator._get_allowed_primaries_for_discipline(
+                discipline=discipline,
+                discipline_location_cfg=discipline_location_cfg,
+                location_discipline_exclusions=location_discipline_exclusions,
+            )
+
+            # Determine which regions this base task applies to
+            allowed_regions = TaskGenerator._get_allowed_regions_for_base_task(base_task)
+
+            for loc in locations:
+                if loc.primary not in allowed_primaries:
+                    continue
+                if loc.region not in allowed_regions:
+                    continue
+
+                # FloorScope logic still applies to secondary index (for buildings)
+                floor_scope = getattr(base_task, "floor_scope", FloorScope.ALL)
+                if isinstance(floor_scope, str):
+                    try:
+                        floor_scope = FloorScope(floor_scope.lower())
+                    except ValueError:
+                        floor_scope = FloorScope.ALL
+
+                if not TaskGenerator._location_matches_floor_scope(loc, floor_scope, base_task):
+                    continue
+
+                combinations.append(
+                    {
+                        "base_id": base_id,
+                        "discipline": discipline,
+                        "location": loc,
+                        "floor_scope": floor_scope.value,
+                        "base_task": base_task,
+                    }
+                )
+
+        logger.info("Generated %d combinations", len(combinations))
+        return combinations
+
+    # ------------------------------------------------------------------
+    # REGION & FLOOR-SCOPE HELPERS
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _get_allowed_regions_for_base_task(base_task: BaseTask) -> Set[RegionType]:
+        """
+        Map discipline / sub_discipline to regions.
+
+        For now:
+          - Façade tasks -> FACADE
+          - Toiture tasks -> TOITURE
+          - Sousol tasks -> SOUSOL
+          - Aménagement ext -> EXTERIEUR
+          - Others -> COURANT
+        """
+        disc = base_task.discipline.lower()
+        regions: Set[RegionType] = set()
+
+        if "façade" in disc or "facade" in disc:
+            regions.add(RegionType.FACADE)
+        elif "toiture" in disc:
+            regions.add(RegionType.TOITURE)
+        elif "sousol" in disc or "sous-sol" in disc:
+            regions.add(RegionType.SOUSOL)
+        elif "aménagement ext" in disc or "aménagement ext" in base_task.sub_discipline.lower():
+            regions.add(RegionType.EXTERIEUR)
+        else:
+            regions.add(RegionType.COURANT)
+
+        return regions
+
+    @staticmethod
+    def _location_matches_floor_scope(loc: Location, floor_scope: FloorScope, base_task: BaseTask) -> bool:
+        """
+        Decide if a Location's secondary index is compatible with the BaseTask's floor_scope.
+
+        For non-building project types, we treat ALL and NONE as always true.
+        """
+        # We don't know project type here; we use simple rules:
+        sec = loc.secondary
+
+        if floor_scope == FloorScope.ALL:
+            return True
+        if floor_scope == FloorScope.GROUND_ONLY:
+            return sec == 0
+        if floor_scope == FloorScope.ROOFTOP_ONLY:
+            # We don't know max floor here; caller should filter if needed.
+            # For now, accept all non-negative as potential rooftop; real max will be enforced by locations list.
+            return sec >= 0
+        if floor_scope == FloorScope.BASEMENT:
+            return sec < 0
+        if floor_scope == FloorScope.MULTI_BASEMENT:
+            return sec < 0
+        if floor_scope == FloorScope.NONE:
+            # No floor dimension: accept any secondary
+            return True
+        return True
+
+    @staticmethod
+    def _get_allowed_primaries_for_discipline(
+        discipline: str,
+        discipline_location_cfg: Dict[str, List[List[str]]],
+        location_discipline_exclusions: Dict[str, List[str]],
+    ) -> Set[str]:
+        """
+        Determine which primary units (zones/sections/spans) are allowed for a discipline.
+        """
+        if discipline in discipline_location_cfg:
+            primaries: List[str] = []
+            for group in discipline_location_cfg[discipline]:
+                primaries.extend(group)
+        else:
+            # If no explicit config, allow all primaries; caller will filter by existing locations
+            primaries = []
+
+        allowed: Set[str] = set(primaries) if primaries else set()
+
+        # Apply exclusions
+        if not allowed:
+            # If allowed is empty, we interpret as "all primaries except exclusions"
+            # The actual list of primaries will be intersected with locations later.
+            return set()  # special meaning: no restriction here
+
+        filtered: Set[str] = set()
+        for p in allowed:
+            excluded_disciplines = location_discipline_exclusions.get(p, [])
+            if discipline not in excluded_disciplines:
+                filtered.add(p)
+        return filtered
+
+    # ------------------------------------------------------------------
+    # TASK CREATION
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _create_tasks_from_combinations(
+        combinations: List[Dict[str, Any]],
+        quantity_matrix: Dict,
+        discipline_location_cfg: Dict[str, List[List[str]]],
+        project_config: Dict,
+    ) -> List[Task]:
+        tasks: List[Task] = []
+        counters: Dict[Tuple[str, str, int], int] = {}
+        discipline_short_map: Dict[str, str] = {}
+
+        acceleration_factors = project_config.get("acceleration_factors", {})
+
+        for combo in combinations:
+            base_id = combo["base_id"]
+            discipline = combo["discipline"]
+            loc: Location = combo["location"]
+            base_task: BaseTask = combo["base_task"]
+
+            if discipline not in discipline_short_map:
+                discipline_short_map[discipline] = TaskGenerator._discipline_short(discipline)
+
+            key = (loc.primary, discipline_short_map[discipline], loc.secondary)
+            counters[key] = counters.get(key, 0) + 1
+            counter = counters[key]
+
+            task_id = f"{discipline_short_map[discipline]}-{loc.primary}-S{loc.secondary}-{counter:02d}"
+
+            quantity = TaskGenerator._get_quantity_from_matrix(
+                base_id=base_id,
+                secondary=loc.secondary,
+                primary=loc.primary,
+                quantity_matrix=quantity_matrix,
+            )
+
+            accel_factor = TaskGenerator._get_acceleration_factor_for_discipline(
+                discipline, acceleration_factors
+            )
+            base_duration = TaskGenerator._calculate_task_duration(base_task, quantity, accel_factor)
+
+            task_type = ProjectManager.normalize_task_type(base_task.task_type)
+
+            t = Task(
+                id=task_id,
+                base_id=base_id,
+                name=base_task.name,
+                discipline=discipline,
+                sub_discipline=getattr(base_task, "sub_discipline", "General"),
+                zone=loc.primary,          # legacy
+                floor=loc.secondary,       # legacy
+                location=loc,
+                region=loc.region,
+                base_duration=base_duration,
+                duration_method=base_task.duration_method,
+                unit_duration=getattr(base_task, "unit_duration", 1),
+                resource_type=base_task.resource_type,
+                task_type=task_type,
+                min_crews_needed=getattr(base_task, "min_crews_needed", 1),
+                max_crews_allowed=getattr(base_task, "max_crews_allowed", 25),
+                min_equipment_needed=getattr(base_task, "min_equipment_needed", {}) or {},
+                max_equipment_allowed=getattr(base_task, "max_equipment_allowed", {}) or {},
+                predecessors=[],
+                cross_floor_links=getattr(base_task, "cross_floor_links", []) or [],
+                quantity=quantity,
+                allocated_crews=0,
+                allocated_equipment={},
+                status=TaskStatus.PLANNED,
+                risk_factor=getattr(base_task, "risk_factor", 1.0),
+                learning_curve_factor=getattr(base_task, "learning_curve_factor", 1.0),
+                productivity_factor=getattr(base_task, "productivity_factor", 1.0),
+                delay=getattr(base_task, "delay", 0),
+                weather_sensitive=getattr(base_task, "weather_sensitive", False),
+                quality_gate=getattr(base_task, "quality_gate", False),
+                safety_checkpoint=getattr(base_task, "safety_checkpoint", False),
+                included=getattr(base_task, "included", True),
+                constraints=getattr(base_task, "constraints", []) or [],
+                calendar_id=getattr(base_task, "calendar_id", "default"),
+                cost_code=getattr(base_task, "cost_code", ""),
+                wbs_code=getattr(base_task, "wbs_code", ""),
+                floor_label=loc.label,
+            )
+            tasks.append(t)
+
+        return tasks
+
+    @staticmethod
+    def _get_quantity_from_matrix(
+        base_id: str, secondary: int, primary: str, quantity_matrix: Dict
+    ) -> float:
+        """
+        Compatible with existing quantity template:
+          TaskID -> base_id
+          Floor  -> secondary
+          Zone   -> primary
+        """
+        if base_id in quantity_matrix:
+            if secondary in quantity_matrix[base_id]:
+                if primary in quantity_matrix[base_id][secondary]:
+                    return float(quantity_matrix[base_id][secondary][primary])
+        return 0.0
+
+    @staticmethod
+    def _get_acceleration_factor_for_discipline(discipline: str, accel_cfg: Dict) -> float:
+        raw = accel_cfg.get(discipline, accel_cfg.get("default", 1.0))
+        if isinstance(raw, dict):
+            return float(raw.get("factor", 1.0))
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return 1.0
+
+    @staticmethod
+    def _calculate_task_duration(
+        base_task: BaseTask, quantity: float, acceleration_factor: float = 1.0
+    ) -> int:
+        if base_task.duration_method == DurationMethod.QUANTITY_BASED and quantity > 0:
+            unit_duration = getattr(base_task, "unit_duration", 1)
+            duration = max(1, int(unit_duration * quantity))
+        else:
+            duration = base_task.base_duration
+
+        if acceleration_factor != 1.0:
+            duration = max(1, int(duration / acceleration_factor))
+
+        return duration
+
+    # ------------------------------------------------------------------
+    # DEPENDENCIES (reuse your existing logic, but use location)
+    # ------------------------------------------------------------------
+
+    # Keep your existing _compute_dependencies, _get_regular_predecessors, etc.
+    # but replace (zone, floor) keys with (location.primary, location.secondary)
+    # in tasks_by_triplet and related lookups.
+
+    # ------------------------------------------------------------------
+    # DATAFRAME CONVERSION (unchanged)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def dataframe_to_basetasks(df: pd.DataFrame) -> Dict[str, BaseTask]:
+        return TaskGenerator._parse_dataframe_to_basetasks(df)
+
+    # ... keep _parse_dataframe_to_basetasks and helpers as in your current file ...
+```
+
+> For brevity, I didn’t re-paste the entire dependency section; you can adapt your existing `_compute_dependencies` to use `(t.base_id, t.location.primary, t.location.secondary)` instead of `(t.base_id, t.zone, t.floor)`.
+
+---
+
+## 6. Scheduler & Duration: minimal changes
+
+The scheduler and duration logic already work with `Task.zone` and `Task.floor`. Because we kept those fields and added `location`, most of the engine can remain unchanged.
+
+Two small improvements:
+
+### 6.1 In `planning_engine/scheduler.py`
+
+When adding floor labels to the schedule DataFrame (in `run_schedule` in `generate_schedule.py`), instead of recomputing labels, use `task.location.label` if available.
+
+In `generate_schedule.run_schedule`, replace:
+
+```python
+    if not schedule_df.empty and 'Floor' in schedule_df.columns:
+        max_floors = max(zone_floors.values())
+        schedule_df['FloorLabel'] = schedule_df['Floor'].apply(
+            lambda x: TaskGenerator._get_floor_label(x, max_floors)
+        )
+```
+
+with:
+
+```python
+    if not schedule_df.empty and 'Floor' in schedule_df.columns:
+        # Use existing floor_label if present in tasks; otherwise fallback
+        if 'FloorLabel' not in schedule_df.columns:
+            schedule_df['FloorLabel'] = schedule_df['Floor'].astype(str)
+```
+
+And in `BasicReporter._convert_schedule_to_dataframe`, add `FloorLabel` and `Region`:
+
+```python
+rows.append({
+    "TaskID": task.id,
+    "TaskName": task.name,
+    "Discipline": task.discipline,
+    "Sub_Discipline":  task.sub_discipline,
+    "Zone": getattr(task, 'zone', 'Unknown'),
+    "Floor": getattr(task, 'floor', 0),
+    "FloorLabel": getattr(task, 'floor_label', ""),
+    "Region": getattr(task, 'region', None).value if getattr(task, 'region', None) else "",
+    "Start": pd.to_datetime(start_date),
+    "End": pd.to_datetime(end_date),
+    "ResourceType": getattr(task, 'resource_type', 'worker'),
+    "TaskType": getattr(task, 'task_type', 'worker')
+})
+```
+
+---
+
+## 7. UI / Configuration changes
+
+### 7.1 Project type & method selection (project_setup.py)
+
+In `render_basic_info_tab`, add:
+
+```python
+from defaults.domain_models import ProjectType
+
+# inside render_basic_info_tab, after project_name / start_date / client_name:
+
+project_type_str = project.get('basic_info', {}).get('project_type', ProjectType.BUILDING.value)
+project_type = st.selectbox(
+    "Project Type",
+    options=[pt.value for pt in ProjectType],
+    index=[pt.value for pt in ProjectType].index(project_type_str),
+    help="Select the type of project (building, road, bridge, etc.)"
+)
+
+# For BUILDING, show construction method
+construction_method = project.get('basic_info', {}).get('construction_method', 'beton_arme')
+if project_type == ProjectType.BUILDING.value:
+    construction_method = st.selectbox(
+        "Building Structural Method",
+        options=["beton_arme", "post_tension"],
+        index=["beton_arme", "post_tension"].index(construction_method),
+        help="Determines which default base tasks are loaded"
+    )
+else:
+    # For non-building, a simple method key for now
+    construction_method = st.text_input(
+        "Construction Method Key",
+        value=construction_method or "default",
+        help="Used to select default base tasks (e.g., 'default')"
+    )
+```
+
+When saving `basic_info`:
+
+```python
+basic_info = {
+    'project_name': project_name,
+    'start_date': start_date.isoformat(),
+    'client_name': client_name,
+    'description': description,
+    'project_type': project_type,
+    'construction_method': construction_method,
+}
+```
+
+### 7.2 Spatial model tab
+
+For now, keep the existing “Zones & Floors” tab for BUILDING, but later you can add a new tab “Spatial Model” that shows the generated `Location` units using `ProjectManager.get_locations()`.
+
+Example snippet at end of `render_zones_floors_tab`:
+
+```python
+from services.project_manager import ProjectManager
+
+st.markdown("---")
+st.subheader("Generated Location Units (Preview)")
+
+locations = ProjectManager.get_locations(active_project)
+loc_rows = [{
+    "Primary": loc.primary,
+    "Secondary": loc.secondary,
+    "Label": loc.label,
+    "Region": loc.region.value
+} for loc in locations]
+
+if loc_rows:
+    st.dataframe(pd.DataFrame(loc_rows), use_container_width=True, height=250)
+else:
+    st.info("No locations generated yet. Configure zones/floors first.")
+```
+
+---
+
+## 8. Using method-based defaults in Template Manager / Schedule generation
+
+### 8.1 Template Manager: default tasks source
+
+In `scheduling_pages/template_manager.py`, when `use_default` is true for tasks, instead of `load_default_tasks()` you can:
+
+- Ask `ProjectManager` for default base tasks for the current project.
+- Convert them to a DataFrame similar to `load_default_tasks()`.
+
+Add helper in `TemplateManager.show()`:
+
+```python
+from defaults.base_task_loader import BaseTaskLoader
+from defaults.domain_models import ProjectType
+from services.project_manager import ProjectManager
+
+def load_method_default_tasks_df():
+    project = ProjectManager.get_or_create_active_project()
+    pt = ProjectManager.get_project_type()
+    method = ProjectManager.get_construction_method()
+    base_tasks = ProjectManager.get_default_base_tasks_for_project()
+    # Convert dict[BaseTask] to DataFrame using same logic as load_default_tasks()
+    from utils.load_defaults import load_default_tasks  # reuse structure
+    # Quick approach: build rows manually similar to load_default_tasks
+    rows = []
+    for bt in base_tasks.values():
+        # same mapping as in load_default_tasks()
+        # ...
+        pass  # implement similar to load_default_tasks
+    return pd.DataFrame(rows)
+```
+
+Then in `render_template_tab` for `template_type == 'tasks'` and `use_default == True`, call `load_method_default_tasks_df()` instead of `load_default_tasks()`.
+
+If you prefer incremental change, you can keep `load_default_tasks()` for now and later switch to method-based loader.
+
+### 8.2 Schedule generation: base tasks source
+
+In `generate_schedule.run_schedule`, currently:
+
+```python
+uploaded_tasks = SessionStateManager.get('uploaded_tasks')
+if uploaded_tasks is None or uploaded_tasks.empty:
+    raise ValueError("No tasks data available.")
+base_tasks = dataframe_to_basetasks(uploaded_tasks)
+```
+
+Change to:
+
+```python
+uploaded_tasks = SessionStateManager.get('uploaded_tasks')
+if uploaded_tasks is not None and not uploaded_tasks.empty:
+    base_tasks = dataframe_to_basetasks(uploaded_tasks)
+    SessionStateManager.set('tasks_source', 'uploaded')
+else:
+    # Use method-based defaults
+    default_base_tasks = ProjectManager.get_default_base_tasks_for_project()
+    if not default_base_tasks:
+        raise ValueError("No tasks uploaded and no default base tasks available for this project type/method.")
+    base_tasks = default_base_tasks
+    SessionStateManager.set('tasks_source', 'method_defaults')
+```
+
+And adjust the call to `TaskGenerator.generate_tasks`:
+
+```python
+from services.project_manager import ProjectManager
+
+locations = ProjectManager.get_locations()
+tasks = TaskGenerator.generate_tasks(
+    base_tasks,
+    locations,
+    discipline_location_cfg=zone_sequence,  # still discipline -> [[primary1, primary2], ...]
+    location_discipline_exclusions=zone_discipline_exclusions,
+    quantity_matrix=quantity_matrix,
+    project_config=project_config,
+)
+```
+
+> Note: `zone_sequence` now acts on `Location.primary` instead of `zone`. For BUILDING, `primary` is still the zone name, so it’s backward compatible.
+
+---
+
+## 9. Boundaries and what remains unchanged
+
+- Single project calendar, single resource pool: unchanged.
+- Resource and duration logic: unchanged, just now applied to tasks with `location`.
+- Monitoring pages: can continue to use `Zone` and `Floor` columns; they are still populated.
+
+---
+
+## 10. Summary of files with major new content
+
+You now have:
+
+- New file: `planning_engine/spatial_utils.py` (full content above).
+- New file: `defaults/base_task_loader.py` (full content above).
+- New YAML files under `defaults/base_tasks/` (example structure shown).
+- Updated `defaults/domain_models.py` with `ProjectType`, `RegionType`, `Location`, and extended `Task`.
+- Updated `services/project_manager.py` with:
+  - `project_type` and `construction_method` in `basic_info`.
+  - New helpers: `get_project_type`, `get_construction_method`, `get_location_axis_config`, `get_locations`, `get_default_base_tasks_for_project`.
+- Updated `planning_engine/task_generator.py` to use `Location` and region-based filtering.
+- Minor updates in:
+  - `scheduling_pages/project_setup.py` (project type + method selection, location preview).
+  - `scheduling_pages/template_manager.py` (optional: method-based default tasks).
+  - `scheduling_pages/generate_schedule.py` (fallback to method-based defaults, use `locations` instead of `zone_floors`).
+
+If you’d like, I can next:
+
+- Provide a concrete implementation of `load_method_default_tasks_df()` that reuses `BaseTaskLoader`.
+- Show the exact diff for `_compute_dependencies` in `TaskGenerator` to use `location`.
