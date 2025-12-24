@@ -3,7 +3,7 @@ import pandas as pd
 from components.data_tables.tasks_table import render_tasks_table
 
 
-def progress_monitoring_page():
+def show():
     st.title("📈 Progress Monitoring")
 
     st.markdown(

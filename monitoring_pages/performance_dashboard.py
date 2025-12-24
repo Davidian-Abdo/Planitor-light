@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 
 
-def performance_dashboard_page():
+def show():
     st.title("📊 Performance Dashboard")
 
     st.markdown(
